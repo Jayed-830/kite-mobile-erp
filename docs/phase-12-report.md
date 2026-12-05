@@ -14,6 +14,8 @@ Phase 12 joins head office and the branch servers into one business that keeps w
 6. **Transfers between branches.** A branch sends stock and phones to another branch at cost; the transfer reaches the receiver through head office; the receiver takes in what arrived; what never arrives is written off by the branch that bears the loss; the transfer closes at both ends with each branch's books balanced and interbranch eliminating.
 7. **Screens.** Synchronisation (head office: every branch server's state, conflicts, failed events, files; branch server: its link with head office, sync now, a fresh copy from head office, files) and Transfers (coming in, sent, send, receive, write off), in English and Arabic.
 
+The exit gate passed on GitHub Actions. CI run `47473052236` on commit `e91e66a` has all twenty-eight jobs green, including the new Phase 12 exit gate and the Phase 12 browser walk-through (`e2e/phase12.mjs`, 21 checks against three real servers, their PostgreSQL databases and Chrome).
+
 ## Exit gate (blueprint section 25, row 12)
 
 "Multi-branch synchronisation | Full sync engine, conflicts, transfers, file transport | All sync and conflict scenarios in 23.2 pass."
@@ -32,7 +34,7 @@ Phase 12 joins head office and the branch servers into one business that keeps w
 
 **In the database** (`db/tests/20_phase12_sync_transfers.sql`): one event per transaction with its rows in order, nothing from migrations or a rolled-back transaction; rows go only to the branches they are for (a branch setting to its branch, a transfer to its two branches, a user to the branches where they work); local columns and sign-in counters alone are not sent; a branch server sends its operations and never head office's data or what it received; applying is exact for insert-only, versioned, replaced and last-writer-wins tables, keeps local columns, deletes only where allowed and skips unknown tables; the inbox and conflicts are guarded; transfer rows obey their rules; old acknowledged events are archived only after a verified backup; and every table has a sync rule or is listed as kept where it is.
 
-**The exit-gate test** (`Phase12ExitGateTests`, CI job `phase12-exit-gate`, run locally with `KITE_P12_SALES=40`): head office and three branch servers (Sohar, Nizwa, Sur), each on its own database with its own certificate. Each branch opens stock and phones; the link is cut everywhere; each branch makes 40 sales and sends ten cables and a phone to the next branch in the ring; the same IMEI is received at Sohar and Nizwa; head office sells and adds a product. The link is restored; each receiver takes nine cables and the phone and writes off the tenth cable.
+**The exit-gate test** (`Phase12ExitGateTests`, CI job `phase12-exit-gate`, with `KITE_P12_SALES=40`): head office and three branch servers (Sohar, Nizwa, Sur), each on its own database with its own certificate. Each branch opens stock and phones; the link is cut everywhere; each branch makes 40 sales and sends ten cables and a phone to the next branch in the ring; the same IMEI is received at Sohar and Nizwa; head office sells and adds a product. The link is restored; each receiver takes nine cables and the phone and writes off the tenth cable.
 
 | Branch | Sales while offline | Sales total | Events sent | Stored at head office |
 |---|---:|---:|---:|---:|
@@ -40,7 +42,7 @@ Phase 12 joins head office and the branch servers into one business that keeps w
 | B03 Nizwa | 40 | 317.000 | 96 | 96 |
 | B04 Sur | 40 | 317.000 | 93 | 93 |
 
-Head office also made 13 sales: consolidated sales 1,016.000 = the sum of the four branches' own figures. All three transfers closed at both ends and at head office, nothing left in goods in transit, interbranch 0.000; every account of head office's consolidated trial balance equals the sum of the servers' own; one IMEI conflict, both phones on hold; the device and stock checks and the ledger check clean on all four servers; no failed event. Catch-up after reconnecting took 2.2 s (30 s in all, most of it starting four servers).
+Head office also made 13 sales: consolidated sales 1,016.000 = the sum of the four branches' own figures. All three transfers closed at both ends and at head office, nothing left in goods in transit, interbranch 0.000; every account of head office's consolidated trial balance equals the sum of the servers' own; one IMEI conflict, both phones on hold; the device and stock checks and the ledger check clean on all four servers; no failed event. On CI, catching up after reconnecting took 2.5 s (34.5 s in all, most of it starting four servers).
 
 **The other scenarios** (`Phase12Tests`, 6 tests): a branch server joins with head office's data and sends its sales up; a transfer through head office received short and written off by each side; repeats, gaps, late batches, a forged origin, a changed payload, an older shape converted and a newer one gated; `.kitesync` files both ways (wrong server, changed file and repeat refused or ignored); users merged field by field, sign-in details only where a user works, duplicate customers merged, a failed event retried, and a re-baseline repairing a branch; head office restored from an older backup getting the branch's events again, and a branch restored from an older backup stopped before reusing numbers, alerted at both ends.
 
@@ -81,7 +83,7 @@ Head office also made 13 sales: consolidated sales 1,016.000 = the sum of the fo
 
 | Suite | Result |
 |---|---|
-| Database (PostgreSQL 16) | 21 of 21 files |
+| Database (PostgreSQL 16 and 17) | 21 of 21 files |
 | Server unit tests | 162 passed (11 for Phase 12: protocol vectors, retry delays, batch cuts, sequence judgement, event shapes, rows per branch, signatures, sealed files) |
 | Server integration tests | 87 passed (7 for Phase 12: the six scenario tests and the exit gate) |
 | Web (Vitest) | 104 passed in 19 files; 6 for Phase 12 (head office and branch-server Synchronisation, files, transfers received and sent, Arabic) |
