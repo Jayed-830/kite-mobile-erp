@@ -61,7 +61,7 @@ public sealed class KiteDb(NpgsqlDataSource dataSource, ServerContext server, II
         ArgumentNullException.ThrowIfNull(work);
         await using var conn = await dataSource.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-        await ApplyScope(conn, tx, scope, ct);
+        await ApplyScope(conn, tx, scope, actor, ct);
         var t = new DbTx(conn, tx, actor, server, ids, clock, ct);
         var result = await work(t);
         // The audit log and the outbox each take one server-wide lock (their chains are in order). Written last, just before
@@ -75,12 +75,42 @@ public sealed class KiteDb(NpgsqlDataSource dataSource, ServerContext server, II
     public Task InTransactionAsync(AccessScope scope, ActorContext actor, Func<DbTx, Task> work, CancellationToken ct = default) =>
         InTransactionAsync<bool>(scope, actor, async t => { await work(t); return true; }, ct);
 
-    private static async Task ApplyScope(NpgsqlConnection conn, NpgsqlTransaction tx, AccessScope scope, CancellationToken ct)
+    /// <summary>
+    /// Row-level security scope, and for a configured server who it is and who is acting: the sync capture trigger
+    /// (V0021) writes the transaction's changes as one event for this server only when these are set.
+    /// </summary>
+    private async Task ApplyScope(NpgsqlConnection conn, NpgsqlTransaction tx, AccessScope scope, ActorContext actor, CancellationToken ct)
     {
+        var configured = server.IsConfigured;
         await conn.ExecuteAsync(new CommandDefinition(
-            "SELECT set_config('kite.all_branches', @all, true), set_config('kite.branch_ids', @ids, true)",
-            new { all = scope.AllBranches ? "on" : "", ids = scope.AllBranches || scope.BranchIds.Count == 0 ? "" : scope.ToPgArray() },
+            "SELECT set_config('kite.all_branches', @all, true), set_config('kite.branch_ids', @ids, true), " +
+            "set_config('kite.capture_server', @srv, true), set_config('kite.capture_role', @role, true), " +
+            "set_config('kite.capture_business', @biz, true), set_config('kite.capture_branch', @branch, true), " +
+            "set_config('kite.actor_user', @user, true), set_config('kite.actor_terminal', @terminal, true)",
+            new
+            {
+                all = scope.AllBranches ? "on" : "", ids = scope.AllBranches || scope.BranchIds.Count == 0 ? "" : scope.ToPgArray(),
+                srv = configured ? server.ServerId!.Value.ToString("D") : "", role = configured ? server.Role : "",
+                biz = configured ? server.BusinessId!.Value.ToString("D") : "", branch = configured ? server.BranchId?.ToString("D") ?? "" : "",
+                user = actor.UserId?.ToString("D") ?? "", terminal = actor.TerminalId?.ToString("D") ?? "",
+            },
             tx, cancellationToken: ct));
+    }
+
+    /// <summary>
+    /// A read-only, repeatable-read transaction: every query sees the same committed state. Sync snapshots use it, so the
+    /// rows and the outbox position they are taken at agree (7.7).
+    /// </summary>
+    public async Task<T> InSnapshotAsync<T>(Func<DbTx, Task<T>> work, CancellationToken ct = default)
+    {
+        await using var conn = await dataSource.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        await conn.ExecuteAsync(new CommandDefinition("SET TRANSACTION READ ONLY", transaction: tx, cancellationToken: ct));
+        await ApplyScope(conn, tx, AccessScope.System, ActorContext.System, ct);
+        var t = new DbTx(conn, tx, ActorContext.System, server, ids, clock, ct);
+        var result = await work(t);
+        await tx.CommitAsync(ct);
+        return result;
     }
 }
 

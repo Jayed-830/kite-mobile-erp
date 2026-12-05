@@ -86,6 +86,15 @@ public static class Reconciliation
                  WHERE a.code IN ('1310','2500') AND j.origin_server_id = {Own}
                 """);
             rows.Add(await RecordAsync(t, biz.Id, run, today, "interbranch", null, due.From, due.To));
+            // Head office holds every branch server's journals too (Phase 12): across all of them, interbranch receivables equal payables.
+            if (t.Server.IsHeadOffice)
+            {
+                var all = await t.QuerySingleOrDefaultAsync<(decimal From, decimal To)>("""
+                    SELECT coalesce(sum(jl.debit - jl.credit) FILTER (WHERE a.code = '1310'), 0), coalesce(sum(jl.credit - jl.debit) FILTER (WHERE a.code = '2500'), 0)
+                      FROM acct.journal_line jl JOIN acct.account a ON a.id = jl.account_id WHERE a.code IN ('1310','2500')
+                    """);
+                rows.Add(await RecordAsync(t, biz.Id, run, today, "consolidated_interbranch", null, all.From, all.To));
+            }
             return 0;
         });
         await t.AuditAsync(new AuditEntry("acct.subledger_checked", "subledger_check", run, After: Json.Obj(new { rows.Count })));
@@ -109,7 +118,7 @@ public static class Reconciliation
         var rows = await t.RowsAsync("""
             SELECT c.ledger, c.branch_id AS "branchId", b.code AS "branchCode", c.subledger, c.control, c.difference, c.as_of::text AS "asOf", c.checked_at AS "checkedAt"
               FROM acct.subledger_check c LEFT JOIN core.branch b ON b.id = c.branch_id WHERE c.run_id = @run
-             ORDER BY array_position(ARRAY['customers','suppliers','inventory','grni','vat_output','vat_input','store_credit','deposits','repair_wip','interbranch','trial_balance'], c.ledger), b.code
+             ORDER BY array_position(ARRAY['customers','suppliers','inventory','grni','vat_output','vat_input','store_credit','deposits','repair_wip','interbranch','consolidated_interbranch','trial_balance'], c.ledger), b.code
             """, new { run });
         return (object)new { runId = run, rows, clean = rows.All(r => (decimal)r["difference"]! == 0) };
     });

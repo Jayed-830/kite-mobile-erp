@@ -36,6 +36,7 @@ builder.Services.AddSingleton<ISecretProtector>(new AesGcmSecretProtector(keySto
 builder.Services.AddSingleton(LicenceKeys.Create(kite.Licensing, builder.Environment.IsDevelopment()));
 builder.Services.AddSingleton<PkiService>();
 builder.Services.AddSingleton<LicenceService>();
+builder.Services.AddSingleton<IHeadOfficeConnector, TlsHeadOfficeConnector>();
 builder.Services.AddSingleton<BranchLinkService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<BranchLinkService>());
 builder.Services.AddSingleton<CentralClient>();
@@ -56,6 +57,14 @@ builder.Services.AddHttpClient("whatsapp", c => c.Timeout = TimeSpan.FromSeconds
 // Phase 10: customer credit and suppliers between branch servers and head office; holds, reminders and ledger checks.
 builder.Services.AddSingleton<CreditLink>();
 builder.Services.AddHostedService<CreditWorker>();
+// Phase 12: the sync engine (blueprint 7, 8): head office's hub, a branch server's agent, the apply worker on every server, .kitesync files.
+builder.Services.AddSingleton<SyncSignal>();
+builder.Services.AddSingleton<SyncHub>();
+builder.Services.AddSingleton<SyncAgent>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<SyncAgent>());
+builder.Services.AddSingleton<SyncApplier>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<SyncApplier>());
+builder.Services.AddSingleton<SyncFiles>();
 
 // Kestrel: the web/API addresses from configuration ("urls"), plus the TLS sync port on which branch servers
 // register and send heartbeats with their client certificates (blueprint 18.1, 18.4).
@@ -102,6 +111,7 @@ app.UseDefaultFiles();
 app.UseStaticFiles();
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseMiddleware<HeadOfficeDataGuard>();
 
 HealthEndpoints.Map(app);
 SetupEndpoints.Map(app);
@@ -134,6 +144,8 @@ CreditEndpoints.Map(app);
 SupplierEndpoints.Map(app);
 PurchaseEndpoints.Map(app);
 AccountingDeskEndpoints.Map(app);
+SyncEndpoints.Map(app);
+TransferEndpoints.Map(app);
 ExpenseEndpoints.Map(app);
 
 // The web app (built into wwwroot) handles every non-API route; unknown API routes are 404.

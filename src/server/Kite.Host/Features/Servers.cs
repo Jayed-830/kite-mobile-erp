@@ -31,7 +31,7 @@ public sealed record RegisterBranchRequest(string Token, string CsrPem, string S
 public sealed record RegisterBranchResponse(Guid ServerId, Guid BranchId, Guid BusinessId, Guid MainServerId, string CertPem, string CaPem, JsonObject Snapshot);
 public sealed record HeartbeatRequest(string AppVersion, int SchemaVersion, DateTimeOffset Time, long OutboxLastSeq, long OutboxPending,
     DateTimeOffset? LastBackupOkAt, string? BackupStatus, string? LicenceId, long CrlNumber, long SuspendSeq, long ModulesSeq,
-    long ImeiInstructionSeq = 0, long BlockedSeq = 0, long CreditSeq = 0, long SupplierSeq = 0);
+    long ImeiInstructionSeq = 0, long BlockedSeq = 0, long CreditSeq = 0, long SupplierSeq = 0, DateTimeOffset? OldestPendingAt = null);
 public sealed record HeartbeatResponse(DateTimeOffset ServerTime, string? LicenceFile, JsonArray Control, long CrlNumber, string? CrlPem,
     List<CentralInstructionDto>? ImeiInstructions = null, List<BlockedDto>? Blocked = null, CreditPolicy? CreditPolicy = null,
     List<CreditSnapshot>? Credit = null, List<SupplierSnapshot>? Suppliers = null);
@@ -219,7 +219,15 @@ public sealed class PkiService(KiteDb db, ServerContext server, KeyStore keys, K
                 After: Json.Obj(new { branch = tok.BranchCode, name, certificate = BusinessCa.SerialHex(issued), req.AppVersion, ip })));
             await t.PublishAsync("core.server_registered", "server", serverId, 1,
                 Json.Obj(new { branchId, name, role = "branch", certFingerprint = BusinessCa.Fingerprint(issued) }), branchId);
-            return await BranchSnapshot.BuildAsync(t, branchId, secrets);
+            // Phase 12: head office's data at an exact outbox position (7.7 new branch bootstrap). Holding the outbox lock until this
+            // transaction commits means no change can slip between the snapshot and the first event the branch is sent.
+            await t.ExecuteAsync("SELECT pg_advisory_xact_lock(hashtextextended('kite.sync.outbox.seq', 0))");
+            var snap = await BranchSnapshot.BuildAsync(t, branchId, secrets);
+            var sync = await SyncSnapshot.BuildAsync(t, branchId, secrets);
+            snap["sync"] = JsonSerializer.SerializeToNode(sync, SyncWire.Json);
+            await SyncStore.ResetCursorAsync(t, serverId, "out", sync.Seq);
+            await SyncStore.ResetCursorAsync(t, serverId, "in", 0);
+            return snap;
         }, ct);
         return new RegisterBranchResponse(serverId, branchId, server.BusinessId!.Value, server.ServerId!.Value, issued!.ExportCertificatePem(), Authority.ExportCertificatePem(), snapshot);
     }
@@ -304,7 +312,7 @@ public static class BranchSnapshot
         ("acct.posting_rule", "true"),
         ("iam.role", "true"),
         ("iam.role_permission", "true"),
-        ("iam.\"user\"", "true"),
+        ("iam.\"user\"", "id IN (SELECT user_id FROM iam.user_branch_role WHERE branch_id IS NULL OR branch_id = @branch)"),
         ("iam.user_branch_role", "true"),
         ("pki.authority", "status = 'active'"),
         ("lic.licence", "is_current"),
@@ -361,7 +369,7 @@ public static class BranchSnapshot
 /// 30 seconds over mutual TLS and receives the licence, Nextdab control commands and the revocation list.
 /// </summary>
 public sealed class BranchLinkService(KiteDb db, ServerContext server, KeyStore keys, KiteOptions opts, IClock clock,
-    LicenceService licence, ISecretProtector secrets, IServiceProvider services, ILogger<BranchLinkService> log) : BackgroundService
+    LicenceService licence, ISecretProtector secrets, IServiceProvider services, IHeadOfficeConnector connector, ILogger<BranchLinkService> log) : BackgroundService
 {
     private const string ClientKeyFile = "branch-client.key", ClientPurpose = "branch-client";
     public DateTimeOffset? LastOkAt { get; private set; }
@@ -373,15 +381,9 @@ public sealed class BranchLinkService(KiteDb db, ServerContext server, KeyStore 
     public async Task<CaInfo> InspectAsync(string mainUrl, CancellationToken ct)
     {
         var url = NormaliseUrl(mainUrl);
-        X509Certificate2? presented = null;
-        using var handler = new SocketsHttpHandler
-        {
-            ConnectTimeout = TimeSpan.FromSeconds(10),
-            SslOptions = { RemoteCertificateValidationCallback = (_, cert, _, _) => { presented = AsCert2(cert); return true; } },
-        };
-        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
         CaInfo info;
-        try { info = await http.GetFromJsonAsync<CaInfo>(url + "/sync/v1/ca", ct) ?? throw new HttpRequestException("empty answer"); }
+        X509Certificate2? presented;
+        try { (info, presented) = await connector.FetchCaAsync(url, ct); }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or JsonException or NotSupportedException)
         { throw new KiteException(ErrorCodes.HeadOfficeUnreachable, $"Head office did not answer at {url}: {e.Message}", 502, "mainUrl"); }
         var ca = BusinessCa.FromPem(info.CaPem);
@@ -424,9 +426,12 @@ public sealed class BranchLinkService(KiteDb db, ServerContext server, KeyStore 
             if (await t.ExecuteScalarAsync<long>("SELECT count(*) FROM core.business") > 0)
                 throw new KiteException(ErrorCodes.SetupAlreadyDone, "This server is already set up.", 409);
             await BranchSnapshot.ImportAsync(t, reg.Snapshot, secrets);
-            // The business data every server needs (POS policy, default price list, device settings and grades...), as setup does
-            // on head office; without it a branch that has just joined could not sell or price anything until it was restarted.
-            await Phase4Seed.EnsureAsync(t, await t.ExecuteScalarAsync<Guid>("SELECT id FROM core.business"));
+            // Phase 12: every head-office table as head office has it (POS policy, price lists, grades, posting rules...), with head
+            // office's ids, and the position from which head office's changes follow (7.7 new branch bootstrap).
+            if (reg.Snapshot["sync"] is { } syncNode && syncNode.Deserialize<SyncSnapshotDto>(SyncWire.Json) is { } sync)
+                await SyncSnapshot.ImportAsync(t, sync, reg.MainServerId, reg.BranchId, secrets, removeMissing: false);
+            else
+                await Phase4Seed.EnsureAsync(t, await t.ExecuteScalarAsync<Guid>("SELECT id FROM core.business"));
             await t.ExecuteAsync("UPDATE core.server SET is_self = true, sync_url = @url, installation_id = @mid WHERE id = @id",
                 new { url, id = reg.ServerId, mid = MachineId.New() });
             await PkiService.InsertCertAsync(t, cert, "branch_server", reg.ServerId, reg.BranchId, null);
@@ -442,8 +447,6 @@ public sealed class BranchLinkService(KiteDb db, ServerContext server, KeyStore 
         return (reg.BranchId, businessName);
     }
 
-    private static X509Certificate2? AsCert2(X509Certificate? cert) =>
-        cert switch { null => null, X509Certificate2 c2 => c2, _ => X509CertificateLoader.LoadCertificate(cert.GetRawCertData()) };
 
     public static string NewCheckinKey() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(30)).Replace('+', '-').Replace('/', '_');
 
@@ -456,25 +459,8 @@ public sealed class BranchLinkService(KiteDb db, ServerContext server, KeyStore 
         return u.GetLeftPart(UriPartial.Authority);
     }
 
-    /// <summary>
-    /// HTTPS to head office, trusting only the business CA and the expected main server certificate
-    /// (name mismatches are allowed: the pinned CA is the trust anchor, and branches may use an IP address).
-    /// </summary>
-    private HttpClient PinnedClient(X509Certificate2 ca, Guid mainServerId, X509Certificate2? clientCert)
-    {
-        var handler = new SocketsHttpHandler
-        {
-            ConnectTimeout = TimeSpan.FromSeconds(10),
-            SslOptions =
-            {
-                RemoteCertificateValidationCallback = (_, cert, _, _) =>
-                    AsCert2(cert) is { } c && BusinessCa.Chains(c, ca, clock.UtcNow, BusinessCa.ServerAuthOid, out _)
-                    && c.GetNameInfo(X509NameType.SimpleName, false) == "kite-server:" + mainServerId.ToString("D"),
-            },
-        };
-        if (clientCert is not null) handler.SslOptions.ClientCertificates = [clientCert];
-        return new HttpClient(handler, disposeHandler: true) { Timeout = TimeSpan.FromSeconds(20) };
-    }
+    private HttpClient PinnedClient(X509Certificate2 ca, Guid mainServerId, X509Certificate2? clientCert) =>
+        connector.Create(ca, mainServerId, clientCert, TimeSpan.FromSeconds(20));
 
     // ------------------------------------------------------------------------------------------ heartbeat loop
     private sealed record LinkRow(string? SyncUrl, string? CaPem, Guid MainServerId);
@@ -522,6 +508,21 @@ public sealed class BranchLinkService(KiteDb db, ServerContext server, KeyStore 
         return (http, link.SyncUrl);
     }
 
+    /// <summary>This branch server's own key, which signs its sync batches and opens files head office made for it (7.1, 7.7).</summary>
+    public ECDsa? OwnKey()
+    {
+        var key = keys.TryLoad(ClientKeyFile, ClientPurpose);
+        if (key is null) return null;
+        var ec = ECDsa.Create();
+        ec.ImportPkcs8PrivateKey(key, out _);
+        return ec;
+    }
+
+    /// <summary>Head office's server id, if this branch server has joined.</summary>
+    public async Task<Guid?> MainServerIdAsync(CancellationToken ct) =>
+        await db.InTransactionAsync(AccessScope.System, ActorContext.System,
+            t => t.ExecuteScalarAsync<Guid?>("SELECT id FROM core.server WHERE role IN ('combined','main') AND NOT is_self LIMIT 1"), ct);
+
     /// <summary>True when head office answered recently, or when nothing has failed yet: worth asking online before a receipt.</summary>
     public bool HeadOfficeLikelyReachable => LastError is null || (LastOkAt is { } ok && clock.UtcNow - ok < TimeSpan.FromSeconds(Math.Max(15, opts.Sync.HeartbeatSeconds) * 3));
 
@@ -550,13 +551,14 @@ public sealed class BranchLinkService(KiteDb db, ServerContext server, KeyStore 
         catch (Exception e) when (e is not OperationCanceledException) { log.LogWarning("Pushing credit and suppliers to head office failed: {Error}", e.Message); }
         var (creditSeq, supplierSeq) = await creditLink.SeqsAsync(ct);
 
-        var state = await db.InTransactionAsync(AccessScope.System, ActorContext.System, t => t.QuerySingleOrDefaultAsync<(long LastSeq, long Pending, string? LicenceId, long Crl, long SuspendSeq, long ModulesSeq)>("""
+        var state = await db.InTransactionAsync(AccessScope.System, ActorContext.System, t => t.QuerySingleOrDefaultAsync<(long LastSeq, long Pending, string? LicenceId, long Crl, long SuspendSeq, long ModulesSeq, DateTime? Oldest)>("""
             SELECT (SELECT coalesce(max(origin_seq), 0) FROM sync.outbox WHERE origin_server_id = @s),
                    (SELECT count(*) FROM sync.outbox WHERE origin_server_id = @s AND acked_at IS NULL),
                    (SELECT id FROM lic.licence WHERE is_current),
                    (SELECT coalesce(max(number), 0) FROM pki.crl),
                    coalesce((SELECT suspend_seq FROM lic.control_state), 0),
-                   coalesce((SELECT modules_seq FROM lic.control_state), 0)
+                   coalesce((SELECT modules_seq FROM lic.control_state), 0),
+                   (SELECT min(recorded_at) FROM sync.outbox WHERE origin_server_id = @s AND acked_at IS NULL)
             """, new { s = server.ServerId }), ct);
         var backup = await db.InTransactionAsync(AccessScope.System, ActorContext.System, t => t.QuerySingleOrDefaultAsync<(DateTime? At, string? Status)>(
             "SELECT max(finished_at) FILTER (WHERE status = 'succeeded'), (SELECT status FROM ops.backup_run WHERE kind IN ('logical','base') ORDER BY started_at DESC LIMIT 1) FROM ops.backup_run WHERE kind IN ('logical','base')"), ct);
@@ -565,7 +567,8 @@ public sealed class BranchLinkService(KiteDb db, ServerContext server, KeyStore 
         using var http = PinnedClient(ca, link.MainServerId, cert);
         var res = await http.PostAsJsonAsync(link.SyncUrl + "/sync/v1/heartbeat", new HeartbeatRequest(AppInfo.Version, schema, clock.UtcNow,
             state.LastSeq, state.Pending, backup.At is null ? null : new DateTimeOffset(DateTime.SpecifyKind(backup.At.Value, DateTimeKind.Utc)), backup.Status,
-            state.LicenceId, state.Crl, state.SuspendSeq, state.ModulesSeq, imeiSeq, blockedSeq, creditSeq, supplierSeq), ct);
+            state.LicenceId, state.Crl, state.SuspendSeq, state.ModulesSeq, imeiSeq, blockedSeq, creditSeq, supplierSeq,
+            state.Oldest is null ? null : new DateTimeOffset(DateTime.SpecifyKind(state.Oldest.Value, DateTimeKind.Utc))), ct);
         if (res.StatusCode == HttpStatusCode.Forbidden)
         {
             var p = await res.Content.ReadFromJsonAsync<JsonObject>(ct);
@@ -635,6 +638,13 @@ public static class ServerEndpoints
                      WHERE id = @id
                     """, new { id = who.ServerId, app = req.AppVersion, schema = req.SchemaVersion.ToString(System.Globalization.CultureInfo.InvariantCulture),
                                ip = http.Connection.RemoteIpAddress?.ToString(), hb = JsonSerializer.Serialize(req, Json.Web) });
+                // What waits in the branch's outbox, for the sync dashboard (7.5).
+                await t.ExecuteAsync("""
+                    INSERT INTO sync.peer_cursor (peer_server_id, direction, peer_pending, peer_oldest_pending, peer_app_version, peer_schema_version)
+                    VALUES (@id, 'in', @pending, @oldest, @app, @schema)
+                    ON CONFLICT (peer_server_id, direction) DO UPDATE SET peer_pending = @pending, peer_oldest_pending = @oldest,
+                           peer_app_version = @app, peer_schema_version = @schema, updated_at = now()
+                    """, new { id = who.ServerId, pending = req.OutboxPending, oldest = req.OldestPendingAt?.UtcDateTime, app = req.AppVersion, schema = req.SchemaVersion });
                 return await t.QuerySingleOrDefaultAsync<(string? LicenceId, string? LicenceFile, long Crl, string? CrlPem)>("""
                     SELECT l.id, l.file_text, coalesce(c.number, 0), c.crl_pem
                       FROM (SELECT 1) one
@@ -889,4 +899,57 @@ public static class Phase3Startup
         try { await app.Services.GetRequiredService<PkiService>().EnsureAsync(CancellationToken.None); }
         catch (Exception e) { app.Logger.LogError(e, "The business certificate authority could not be loaded; branch registration is unavailable until this is fixed."); }
     }
+}
+
+/// <summary>
+/// How a branch server reaches head office's sync port. The installed product uses TLS with the business CA pinned
+/// (<see cref="TlsHeadOfficeConnector"/>); the multi-server tests route to an in-process head office instead, and can cut,
+/// delay or repeat what goes through.
+/// </summary>
+public interface IHeadOfficeConnector
+{
+    /// <summary>Asks for head office's CA before trusting anything, and returns the certificate its TLS endpoint presented.</summary>
+    Task<(CaInfo Info, X509Certificate2? Presented)> FetchCaAsync(string url, CancellationToken ct);
+
+    /// <summary>HTTPS to head office trusting only the business CA and the expected main server, with this server's certificate.</summary>
+    HttpClient Create(X509Certificate2 ca, Guid mainServerId, X509Certificate2? clientCert, TimeSpan timeout);
+}
+
+public sealed class TlsHeadOfficeConnector(IClock clock) : IHeadOfficeConnector
+{
+    public async Task<(CaInfo Info, X509Certificate2? Presented)> FetchCaAsync(string url, CancellationToken ct)
+    {
+        X509Certificate2? presented = null;
+        using var handler = new SocketsHttpHandler
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(10),
+            // A copy: the certificate the TLS stack passes in is disposed with the connection.
+            SslOptions = { RemoteCertificateValidationCallback = (_, cert, _, _) => { presented = cert is null ? null : X509CertificateLoader.LoadCertificate(cert.GetRawCertData()); return true; } },
+        };
+        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
+        var info = await http.GetFromJsonAsync<CaInfo>(url + "/sync/v1/ca", ct) ?? throw new HttpRequestException("empty answer");
+        return (info, presented);
+    }
+
+    /// <summary>
+    /// Name mismatches are allowed: the pinned CA is the trust anchor, and branches may use an IP address.
+    /// </summary>
+    public HttpClient Create(X509Certificate2 ca, Guid mainServerId, X509Certificate2? clientCert, TimeSpan timeout)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(10),
+            SslOptions =
+            {
+                RemoteCertificateValidationCallback = (_, cert, _, _) =>
+                    AsCert2(cert) is { } c && BusinessCa.Chains(c, ca, clock.UtcNow, BusinessCa.ServerAuthOid, out _)
+                    && c.GetNameInfo(X509NameType.SimpleName, false) == "kite-server:" + mainServerId.ToString("D"),
+            },
+        };
+        if (clientCert is not null) handler.SslOptions.ClientCertificates = [clientCert];
+        return new HttpClient(handler, disposeHandler: true) { Timeout = timeout };
+    }
+
+    private static X509Certificate2? AsCert2(X509Certificate? cert) =>
+        cert switch { null => null, X509Certificate2 c2 => c2, _ => X509CertificateLoader.LoadCertificate(cert.GetRawCertData()) };
 }

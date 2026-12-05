@@ -104,6 +104,11 @@ const PERMISSIONS: Permission[] = [
   ['ACCT.CARD_SETTLE', 'acct', 'Record card settlements from the bank', 'تسجيل تسويات البطاقات من البنك'],
   ['EXP.VIEW', 'exp', 'View expenses', 'عرض المصروفات'],
   ['EXP.CREATE', 'exp', 'Record expenses', 'تسجيل المصروفات'],
+  ['INV.TRANSFER', 'inv', 'Send and receive transfers between branches', 'إرسال واستلام التحويلات بين الفروع'],
+  ['INV.TRANSFER.WRITE_OFF', 'inv', 'Write off goods short on a transfer', 'شطب البضاعة الناقصة في تحويل'],
+  ['SYNC.VIEW', 'core', 'View synchronisation with branch servers', 'عرض المزامنة مع خوادم الفروع'],
+  ['SYNC.MANAGE', 'core', 'Synchronise now, sync files and re-baseline', 'المزامنة الآن وملفات المزامنة وأخذ نسخة جديدة'],
+  ['SYNC.CONFLICTS', 'core', 'Settle synchronisation conflicts', 'تسوية تعارضات المزامنة'],
 ].map(([code, moduleCode, descriptionEn, descriptionAr]) => ({ code: code!, moduleCode: moduleCode!, descriptionEn: descriptionEn!, descriptionAr: descriptionAr! }));
 
 const MODULES: Module[] = [
@@ -131,7 +136,7 @@ export interface MockOptions { configured: boolean; licence?: LicenceState; lice
 export function createMockApi(opts: MockOptions): KiteApi {
   let configured = opts.configured;
   const branch: Branch = { id: id(), code: 'B01', nameEn: 'Muscat - Ruwi', nameAr: 'مسقط - روي', isHeadOffice: true, status: 'active' };
-  const branches: Branch[] = [branch, { id: id(), code: 'B02', nameEn: 'Sohar', nameAr: 'صحار', isHeadOffice: false, status: 'active' }];
+  const branches: Branch[] = [branch, { id: id(), code: 'B02', nameEn: 'Sohar', nameAr: 'صحار', isHeadOffice: false, status: 'active' }, { id: id(), code: 'B03', nameEn: 'Nizwa', nameAr: 'نزوى', isHeadOffice: false, status: 'active' }];
   let business: Business = {
     id: id(), legalNameEn: 'Al Noor Mobiles LLC', legalNameAr: 'شركة النور للهواتف', tradeNameEn: 'Al Noor Mobiles', tradeNameAr: 'النور للهواتف',
     crNumber: '1234567', vatNumber: 'OM1100223344', countryCode: 'OM', baseCurrency: 'OMR', currencyDecimals: 3, timeZone: 'Asia/Muscat',
@@ -147,7 +152,7 @@ export function createMockApi(opts: MockOptions): KiteApi {
       'TRADEIN.CREATE', 'TRADEIN.APPROVE', 'TRADEIN.STORE_CREDIT', 'TRADEIN.PAYOUT', 'TRADEIN.VIEW', 'TRADEIN.SETTINGS',
       'REPAIR.VIEW', 'REPAIR.INTAKE', 'REPAIR.WORK', 'REPAIR.ASSIGN', 'REPAIR.CANCEL', 'REPAIR.SETTINGS', 'REPAIR.CREDENTIAL.VIEW', 'NOTIF.SETTINGS', 'NOTIF.REPLY',
       'REPAIR.INVOICE.CORRECT', 'COMM.VIEW', 'COMM.OWN', 'COMM.APPROVE', 'POS.CREDIT_SALE', 'CREDIT.OVERRIDE', 'CREDIT.VIEW', 'CREDIT.RECEIVE', 'SUPPLIER.VIEW', 'SUPPLIER.MANAGE',
-      'PURCH.VIEW', 'PURCH.ORDER', 'PURCH.APPROVE', 'PURCH.RECEIVE', 'PURCH.RETURN', 'EXP.VIEW', 'EXP.CREATE'] },
+      'PURCH.VIEW', 'PURCH.ORDER', 'PURCH.APPROVE', 'PURCH.RECEIVE', 'PURCH.RETURN', 'EXP.VIEW', 'EXP.CREATE', 'INV.TRANSFER', 'INV.TRANSFER.WRITE_OFF', 'SYNC.VIEW', 'SYNC.CONFLICTS'] },
     { id: id(), code: 'cashier', nameEn: 'Cashier', nameAr: 'أمين صندوق', isSystem: true, version: 1, permissions: ['POS.SELL', 'POS.SHIFT.OPEN', 'POS.RECEIPT.REPRINT', 'CATALOG.VIEW', 'CUSTOMERS.VIEW', 'CUSTOMERS.MANAGE', 'TRADEIN.CREATE', 'TRADEIN.VIEW', 'REPAIR.VIEW', 'REPAIR.INTAKE', 'NOTIF.REPLY'] },
     { id: id(), code: 'accountant', nameEn: 'Accountant', nameAr: 'المحاسب', isSystem: true, version: 1, permissions: ['SETTINGS.VIEW', 'AUDIT.VIEW', 'AUDIT.VERIFY', 'TAX.MANAGE', 'TAX.REVIEW', 'TRADEIN.VIEW', 'COMM.VIEW', 'COMM.PAY', 'CREDIT.VIEW', 'CREDIT.MANAGE', 'CREDIT.RECEIVE', 'CREDIT.WRITE_OFF', 'SUPPLIER.VIEW', 'SUPPLIER.MANAGE', 'SUPPLIER.APPROVE',
       'PURCH.VIEW', 'PURCH.APPROVE', 'PURCH.INVOICE', 'PURCH.INVOICE.OVERRIDE', 'PURCH.PAY', 'PURCH.SETTINGS', 'ACCT.VIEW', 'ACCT.COA.MANAGE', 'ACCT.JOURNAL.MANUAL', 'ACCT.JOURNAL.APPROVE',

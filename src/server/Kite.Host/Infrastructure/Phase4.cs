@@ -7,6 +7,21 @@ namespace Kite.Host.Infrastructure;
 /// <summary>Gap-free document numbers per branch and fiscal year (9.4); a missing year's series is created on first use.</summary>
 public static class DocNumbers
 {
+    /// <summary>
+    /// The next customer number. Head office numbers C-000001…; a branch server numbers its own customers with its code
+    /// (C-B02-000001), so customers made at two servers never take the same number at head office (Phase 12).
+    /// </summary>
+    public static async Task<string> NextCustomerAsync(DbTx t, Guid businessId)
+    {
+        if (t.Server.Role != "branch" || t.Server.BranchId is not { } branchId) return await NextAsync(t, businessId, null, "customer", 2000, "C");
+        var code = await t.ExecuteScalarAsync<string>("SELECT code FROM core.branch WHERE id = @branchId", new { branchId });
+        await t.ExecuteAsync("""
+            INSERT INTO core.number_series (id, business_id, branch_id, doc_type, prefix, fiscal_year) VALUES (@id, @businessId, @branchId, 'customer', @p, 2000)
+            ON CONFLICT DO NOTHING
+            """, new { id = t.NewId(), businessId, branchId, p = $"C-{code}-" });
+        return await t.ExecuteScalarAsync<string>("SELECT core.next_document_number(@businessId, @branchId, NULL, 'customer', 2000)", new { businessId, branchId });
+    }
+
     public static Task<string> NextAsync(DbTx t, Guid businessId, Guid? branchId, string docType, int fiscalYear, string prefix) =>
         branchId is null ? t.WithAllBranchesAsync(() => NextCoreAsync(t, businessId, null, docType, fiscalYear, prefix))
                          : NextCoreAsync(t, businessId, branchId, docType, fiscalYear, prefix);
@@ -102,7 +117,19 @@ public static class FiscalPeriods
                 INSERT INTO acct.fiscal_period (id, business_id, branch_id, fiscal_year, period_no, starts_on, ends_on)
                 VALUES (@id, @businessId, NULL, @FiscalYear, @PeriodNo, @s::date, @e::date)
                 ON CONFLICT ON CONSTRAINT fiscal_period_unique DO NOTHING
-                """, new { id = t.NewId(), businessId, p.FiscalYear, p.PeriodNo, s = p.StartsOn.ToDateTime(TimeOnly.MinValue), e = p.EndsOn.ToDateTime(TimeOnly.MinValue) });
+                """, new { id = PeriodId(businessId, p.FiscalYear, p.PeriodNo), businessId, p.FiscalYear, p.PeriodNo, s = p.StartsOn.ToDateTime(TimeOnly.MinValue), e = p.EndsOn.ToDateTime(TimeOnly.MinValue) });
+    }
+
+    /// <summary>
+    /// A business-wide period's id is the same on every server (Phase 12): head office and a branch that both open a new year
+    /// make the same rows, so head office's copy (with its status) replaces the branch's instead of colliding with it.
+    /// </summary>
+    public static Guid PeriodId(Guid businessId, int fiscalYear, int periodNo)
+    {
+        var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"kite.fiscal_period|{businessId:D}|{fiscalYear}|{periodNo}"));
+        hash[6] = (byte)((hash[6] & 0x0F) | 0x50);   // version 5 style (name-based)
+        hash[8] = (byte)((hash[8] & 0x3F) | 0x80);   // RFC 4122 variant
+        return new Guid(hash.AsSpan(0, 16), bigEndian: true);
     }
 }
 
@@ -373,6 +400,8 @@ public static class Phase4Startup
     {
         var server = app.Services.GetRequiredService<ServerContext>();
         if (!server.IsConfigured) return;
+        // A branch server keeps head office's data as head office has it (Phase 12): its defaults arrive by sync, with head office's ids.
+        if (server.Role == "branch") return;
         try
         {
             await app.Services.GetRequiredService<KiteDb>().InTransactionAsync(AccessScope.System, ActorContext.System,

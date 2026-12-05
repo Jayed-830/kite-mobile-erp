@@ -46,5 +46,10 @@ BEGIN
 END
 $$;
 
+-- Phase 12 (blueprint 7): rows from another server are applied by a function owned by the migrator that switches off
+-- this server's own triggers and foreign-key checks while it copies them (session_replication_role = replica).
+-- PostgreSQL 15+ lets a superuser grant exactly that one setting; the application role never gets it.
+GRANT SET ON PARAMETER session_replication_role TO kite_migrator;
+
 -- Nobody but the migrator may create objects in public.
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;

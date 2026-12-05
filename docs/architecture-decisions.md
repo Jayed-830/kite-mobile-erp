@@ -549,3 +549,57 @@ Each record states the decision, why, and what it costs. Records 1 to 7 implemen
 **Decision.** Line amounts, spreading charges by value or quantity, matching with tolerance, GRNI clearing and the variance split are in `PurchaseMath` (server) and `@kite/pos purchase.ts` (web app), both tested with `tests/vectors/purchase-math-vectors.json` written by `tests/vectors/generators/purchase_vectors.py`; CI regenerates the vectors and fails on any difference.
 **Why.** The receiving and invoice screens show the match before the server decides; both must agree to the baisa.
 **Cost.** A change to a rule is made in three places.
+
+## ADR 92: Changes are captured by database triggers into one event per transaction
+
+**Decision.** Every replicated table (about 130, listed in `sync.table_rule` with its direction, target and apply mode) has an `ENABLE ALWAYS` trigger that records each row change in `sync.pending_change` (unlogged); a deferred constraint trigger seals them into one `sync.changes` outbox event per transaction, gap-free in the server's sequence. A change carries the table, operation, row (without the server's local columns such as sign-in counters, civil IDs and repair passcodes), the changed columns, a clock for last-writer-wins tables, and the branches it is for. A branch server sends its own changes to head office and never passes on what it received or head office's data; head office sends its data down and relays branch rows other branches need (a transfer, a phone on its way, the users who work there).
+**Why.** Blueprint 7.2: one write, one transaction, one event, whatever code made it. Capturing in the database means no service can forget to publish, and a rollback leaves nothing.
+**Cost.** A new table must be given a rule or listed as kept where it is (a database test fails otherwise); events are row images rather than business events, so a reader of the stream must know the schema of that version (the event shape number, ADR 95).
+
+## ADR 93: Received changes are applied by one database function, by table rule
+
+**Decision.** `sync.apply_changes` (security definer, `session_replication_role = replica`, which only the migrator may set) applies an event's rows: insert-only tables do nothing on a repeat, versioned rows only move forward, head-office tables are replaced, and last-writer-wins tables (users, customers) compare a clock per field (`sync.field_stamp`, hybrid logical clock with the server id as tie-break), so a password changed at Sohar and a display name changed at head office both survive. Unknown tables and columns are skipped (a newer sender). An event that fails is set aside as a failed event and a conflict for the owner; the rest of that server's stream goes on; a retry fills in what is missing and never overwrites a later change.
+**Why.** Blueprint 7.3 and 8.1: idempotent, ordered per origin, never blocked for ever by one bad event.
+**Cost.** In replica mode foreign keys and the application's triggers do not run for copies; the integrity of copies rests on the origin having checked them, and on the consistency checks being limited to the branches each server keeps (ADR 99).
+
+## ADR 94: The protocol: signed batches, sequence judgement, acknowledgements, and the same batches in files
+
+**Decision.** Upstream a branch server posts batches of its own events (at most 500 events or 2 MB) to `/sync/v1/batches` over mutual TLS, signed with its certificate key (ECDSA P-256 over a digest of the batch id, sequence range and each event's id, sequence and payload hash). Head office refuses a batch whose events claim another origin (403, SYN-002, a security conflict), whose signature fails (SYN-003), or which leaves a gap (409 with the sequence it expects); a repeat is acknowledged again and stored once; an overlap is stored from the expected sequence. Downstream a branch pulls `/sync/v1/changes?after=` (rows filtered to that branch, signed by head office) and acknowledges. Failures back off 5 s, 10 s, 30 s, 1 min, 5 min, then every 15 min, spread by a fifth either way. A `.kitesync` file carries the same signed batch or change set, encrypted for the receiving server's certificate (ephemeral ECDH, AES-256-GCM, header authenticated), and is checked exactly as online.
+**Why.** Blueprint 7.3–7.7. One code path for USB and network keeps offline transport as trustworthy as online.
+**Cost.** Head office polls nothing; each branch pulls every 15 seconds by default (no push hint over WebSockets yet), so a head-office change can take up to that long to reach a branch.
+
+## ADR 95: Event shapes are numbered; one older is converted, newer stops the stream at a gate
+
+**Decision.** Every event carries the shape it was written in (`sync.event_schema()`, now 1). A receiver applies its own shape, converts one shape older with an upcaster, refuses older still (failed event), and on a newer shape stops applying that sender's stream at that event, keeps receiving and storing, records a version-gate conflict and shows "update this server"; its own events still go up.
+**Why.** Blueprint 7.6 and test 23.2 "N−1 version": branches upgrade one at a time, and a head office upgraded first must not corrupt a branch that cannot read its changes.
+**Cost.** Every change of shape needs an upcaster kept for one version.
+
+## ADR 96: A new branch server starts from a consistent snapshot; a branch can take a fresh copy
+
+**Decision.** Registration takes the outbox lock, builds the snapshot of every head-office table for that branch at sequence S in the same transaction, and sets head office's cursors for the new server (it receives from S on). Joining imports the snapshot through the same apply function. Re-baseline (SYNC.MANAGE, branch servers only) imports a fresh snapshot, removes head-office rows head office no longer has, and leaves the branch's own operations untouched. Fiscal periods have ids derived from their names so they are the same on every server; branch customer numbers carry the branch code (`C-B02-000031`).
+**Why.** Blueprint 7.8. Without the lock a change committed between the snapshot and the cursor would be lost or applied twice.
+**Cost.** Branch servers registered before 0.12.0 must re-join (or re-baseline) to receive the full catalog by sync.
+
+## ADR 97: Transfers between branches: sender's goods in transit, receiver's payable, written off by whoever bears the loss
+
+**Decision.** A transfer is sent at the sender's cost: stock leaves into goods in transit (Dr 1450 / Cr inventory by class) and phones become `in_transit` with their history copied on the line. The rows go to the receiving branch through head office. The receiver takes what arrived into its stock at that exact cost (Dr inventory / Cr 2500 interbranch payable), phones with their full history and a pending check with head office's IMEI register, which treats the same phone from another server as a move. When the sender sees a receipt it closes that much of goods in transit against interbranch receivable (Dr 1310 / Cr 1450). After the receiver's final receipt, a short line is written off by the side that bears it: the sender for goods lost on the way (Dr 6700 / Cr 1450), the receiver for goods broken there (Dr 6700 / Cr 2500, closed at the sender against 1310). A transfer closes when nothing is open and every receipt and receiver write-off is closed at the sender.
+**Why.** Blueprint 16.4 and test 23.2 "Multi-branch": each branch's books balance on their own and interbranch eliminates on consolidation.
+**Cost.** A provisional receipt (goods accepted before the transfer arrives by sync) is not implemented: the receiver waits for the transfer to arrive.
+
+## ADR 98: A branch server does not edit head-office data
+
+**Decision.** On a branch server a middleware refuses (409, SYN-005) writes to the catalog, prices, roles, users (except unlocking), tax codes, settings, accounts and periods, and the other head-office configuration; the change is made at head office and arrives by sync. A user's own password, PIN and two-step setup are changed where they are, and travel by last-writer-wins.
+**Why.** Blueprint 8.1: one writer per record type removes most conflicts by design.
+**Cost.** A branch cut off from head office cannot correct a price until the link is back.
+
+## ADR 99: Checks cover what each server keeps
+
+**Decision.** The device and stock consistency checks look only at the branches this server keeps (`sync.local_branches()`: a branch server's own; at head office every branch without its own server). The daily ledger check stays "own origin" (ADR 88) on every server, and head office adds a business-wide interbranch check over every server's journals (`consolidated_interbranch`).
+**Why.** A branch server holds copies of phones on their way to it with only the history that came with them; head office holds every branch's copies, each checked where it was written.
+**Cost.** A copy damaged in transit is found by comparing servers (the exit gate does), not by the local checks.
+
+## ADR 100: Sign-in details go only to the branches a user works at
+
+**Decision.** Users' rows (with password and PIN hashes) are sent to branch servers where the user has a role, or to all of them for a business-wide role; a new role at a branch sends the user's row there to be added if missing. The join snapshot follows the same rule. Two-step secrets travel decrypted only inside the signed, TLS or file-encrypted batch and are encrypted again on arrival.
+**Why.** Blueprint 18 ("branch servers hold password hashes only for users permitted at that branch").
+**Cost.** When a role at a branch is removed, the user's row stays at that branch server (without the role the user cannot work there) until a re-baseline.

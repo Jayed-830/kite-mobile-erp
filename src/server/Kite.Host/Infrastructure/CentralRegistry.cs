@@ -140,10 +140,22 @@ public static class CentralRegistry
                     """, new { id = mine.Id, u.Status, u.Condition, u.DescriptionEn, u.DescriptionAr, branchId });
                 continue;
             }
-            var holders = (await t.QueryAsync<(Guid Id, string UnitStatus, string Status)>("""
-                SELECT id, unit_status, status FROM device.central_registry WHERE business_id = @businessId AND status <> 'retired' AND value = @Value
+            var holders = (await t.QueryAsync<(Guid Id, string UnitStatus, string Status, Guid ServerId, Guid UnitId)>("""
+                SELECT id, unit_status, status, server_id, device_unit_id FROM device.central_registry WHERE business_id = @businessId AND status <> 'retired' AND value = @Value
                    AND (CASE WHEN kind = 'serial' THEN @Kind = 'serial' AND brand_name = @BrandName ELSE @Kind <> 'serial' END)
                 """, new { businessId, k.Value, k.Kind, k.BrandName })).ToList();
+            // The same phone reported by another server is a transfer between branches (16.4), not a duplicate: the server that
+            // holds it now takes the identifier over; a server still reporting it in transit never takes it back.
+            var moved = holders.Where(h => h.UnitId == u.UnitId && h.ServerId != serverId).ToList();
+            if (moved.Count > 0)
+            {
+                if (u.Status == "in_transit") continue;
+                await t.ExecuteAsync("""
+                    UPDATE device.central_registry SET status = 'retired', retired_at = now(), retired_reason = 'transferred', conflict_id = NULL, updated_at = now()
+                     WHERE id = ANY(@ids)
+                    """, new { ids = moved.Select(h => h.Id).ToArray() });
+                holders = holders.Except(moved).ToList();
+            }
             var taken = holders.Count > 0;
             var rowStatus = "active";
             if (taken && u.Status == "sold")

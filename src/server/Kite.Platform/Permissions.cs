@@ -115,6 +115,12 @@ public static class Permissions
     public const string AcctCardSettle = "ACCT.CARD_SETTLE";
     public const string ExpView = "EXP.VIEW";
     public const string ExpCreate = "EXP.CREATE";
+    // Phase 12 (V0021)
+    public const string InvTransfer = "INV.TRANSFER";
+    public const string InvTransferWriteOff = "INV.TRANSFER.WRITE_OFF";
+    public const string SyncView = "SYNC.VIEW";
+    public const string SyncManage = "SYNC.MANAGE";
+    public const string SyncConflicts = "SYNC.CONFLICTS";
 
     public static readonly IReadOnlyList<string> All = typeof(Permissions)
         .GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
@@ -156,6 +162,7 @@ public static class RoleTemplates
             Permissions.CreditView, Permissions.CreditReceive, Permissions.SupplierView, Permissions.SupplierManage,
             Permissions.PurchView, Permissions.PurchOrder, Permissions.PurchApprove, Permissions.PurchReceive, Permissions.PurchReturn,
             Permissions.ExpView, Permissions.ExpCreate,
+            Permissions.InvTransfer, Permissions.InvTransferWriteOff, Permissions.SyncView, Permissions.SyncManage,
         ]),
         new("senior_cashier", "Senior cashier", "أمين صندوق أول",
             [Permissions.PosSell, Permissions.PosCreditSale, Permissions.PosDrawerNoSale, Permissions.PosReceiptReprint,
@@ -171,7 +178,8 @@ public static class RoleTemplates
              Permissions.RepairView, Permissions.RepairWork, Permissions.CommOwn]),
         new("inventory_controller", "Inventory controller", "مراقب المخزون",
             [Permissions.DeviceImeiManualEntry, Permissions.CatalogView, Permissions.CatalogManage, Permissions.InvView, Permissions.InvAdjust, Permissions.InvCount,
-             Permissions.DeviceView, Permissions.DeviceInspect, Permissions.DeviceCount, Permissions.DeviceImeiCorrect, Permissions.PurchView, Permissions.PurchReceive]),
+             Permissions.DeviceView, Permissions.DeviceInspect, Permissions.DeviceCount, Permissions.DeviceImeiCorrect, Permissions.PurchView, Permissions.PurchReceive,
+             Permissions.InvTransfer, Permissions.SyncView]),
         new("purchasing_officer", "Purchasing officer", "مسؤول المشتريات", [Permissions.DeviceImeiManualEntry, Permissions.SupplierView, Permissions.SupplierManage,
             Permissions.PurchView, Permissions.PurchOrder, Permissions.PurchApprove, Permissions.PurchReceive, Permissions.PurchInvoice, Permissions.PurchReturn,
             Permissions.CatalogView, Permissions.InvView]),
@@ -185,6 +193,7 @@ public static class RoleTemplates
             Permissions.PurchView, Permissions.PurchApprove, Permissions.PurchInvoice, Permissions.PurchInvoiceOverride, Permissions.PurchPay, Permissions.PurchSettings,
             Permissions.AcctView, Permissions.AcctJournalApprove, Permissions.AcctVatReturn, Permissions.AcctYearEnd, Permissions.AcctCardSettle,
             Permissions.AcctControlAccountPost, Permissions.ExpView, Permissions.ExpCreate,
+            Permissions.SyncView, Permissions.SyncConflicts, Permissions.InvTransferWriteOff,
         ]),
     ];
 }

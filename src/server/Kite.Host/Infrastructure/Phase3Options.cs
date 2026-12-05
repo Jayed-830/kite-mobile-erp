@@ -10,6 +10,14 @@ public sealed class SyncSettings
     public string Hosts { get; set; } = "";
     /// <summary>Branch servers: seconds between heartbeats (blueprint 4.4).</summary>
     public int HeartbeatSeconds { get; set; } = 30;
+    /// <summary>Phase 12: run the sync agent and the apply worker (tests drive them by hand).</summary>
+    public bool Background { get; set; } = true;
+    /// <summary>Branch servers: seconds to wait when the outbox is empty before looking again (blueprint 4.4: 5).</summary>
+    public int PushIdleSeconds { get; set; } = 5;
+    /// <summary>Branch servers: seconds between pulls of head office's changes (blueprint 4.4: 60, with a push hint; here a short pull instead).</summary>
+    public int PullSeconds { get; set; } = 15;
+    /// <summary>Acknowledged outbox events are kept this many days before they may be archived (blueprint 7.3: 90).</summary>
+    public int OutboxRetentionDays { get; set; } = 90;
 }
 
 public sealed class LicensingSettings

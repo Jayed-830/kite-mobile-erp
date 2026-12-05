@@ -188,4 +188,17 @@ public static class ErrorCodes
     public const string YearEndState = "ACC-008";
     public const string AccountInUse = "ACC-009";
     public const string CardSettlementTooMuch = "ACC-010";
+    // Phase 12: synchronisation (7, 8) and interbranch transfers (16.4)
+    public const string SyncSequenceGap = "SYN-001";
+    public const string SyncOriginMismatch = "SYN-002";
+    public const string SyncSignature = "SYN-003";
+    public const string SyncVersion = "SYN-004";
+    public const string HeadOfficeData = "SYN-005";
+    public const string SyncFile = "SYN-006";
+    public const string SyncConflictState = "SYN-007";
+    public const string SyncBehind = "SYN-008";
+    public const string TransferState = "TRF-001";
+    public const string TransferQuantity = "TRF-002";
+    public const string TransferBranch = "TRF-003";
+    public const string TransferUnit = "TRF-004";
 }

@@ -8,6 +8,7 @@ import { tradeInMethods, type TradeInApi } from './tradein';
 import { repairMethods, type RepairApi } from './repairs';
 import { creditMethods, type CreditApi } from './credit';
 import { purchasingMethods, type PurchasingApi } from './purchasing';
+import { syncMethods, type SyncApi } from './sync';
 export * from './pos';
 export * from './devices';
 export * from './deviceIdentity';
@@ -15,6 +16,7 @@ export * from './tradein';
 export * from './repairs';
 export * from './credit';
 export * from './purchasing';
+export * from './sync';
 
 export interface Problem {
   title: string;
@@ -155,7 +157,7 @@ export interface BackupStatus {
 export interface JoinRequest { mainUrl: string; setupCode: string; token: string; confirmedFingerprint: string; serverName?: string }
 
 /** Everything the web app calls. The real client and the in-memory mock both implement it. */
-export interface KiteApi extends PosApi, DeviceApi, DeviceIdentityApi, TradeInApi, RepairApi, CreditApi, PurchasingApi {
+export interface KiteApi extends PosApi, DeviceApi, DeviceIdentityApi, TradeInApi, RepairApi, CreditApi, PurchasingApi, SyncApi {
   setupStatus(): Promise<{ configured: boolean; role: string | null }>;
   setup(req: SetupRequest): Promise<{ businessId: string; branchId: string; ownerUserId: string }>;
   login(username: string, password: string): Promise<Tokens>;
@@ -269,6 +271,24 @@ export function createHttpApi(baseUrl = ''): KiteApi {
   const post = <T>(p: string, b?: unknown) => request<T>('POST', p, b ?? {});
   const put = <T>(p: string, b: unknown) => request<T>('PUT', p, b);
   const del = <T>(p: string) => request<T>('DELETE', p);
+  /** A request with a raw body (a .kitesync file) or a binary answer, with the usual errors. */
+  async function send(method: string, path: string, body?: Blob): Promise<Response> {
+    const go = () => {
+      const headers: Record<string, string> = { Accept: 'application/json, application/octet-stream' };
+      if (body) headers['Content-Type'] = 'application/octet-stream';
+      if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+      return fetch(baseUrl + path, { method, headers, body, credentials: 'include' }).catch(() => {
+        throw new ApiError({ title: 'Cannot reach the KITE server.', status: 0, code: 'NET-000' });
+      });
+    };
+    let r = await go();
+    if (r.status === 401 && await refresh()) r = await go();
+    if (!r.ok) {
+      const pr = (await r.json().catch(() => null)) as Problem | null;
+      throw new ApiError(pr ?? { title: r.statusText || 'Request failed', status: r.status, code: `HTTP-${r.status}` });
+    }
+    return r;
+  }
   async function blob(p: string): Promise<Blob> {
     let r = await raw('GET', p);
     if (r.status === 401 && await refresh()) r = await raw('GET', p);
@@ -343,6 +363,7 @@ export function createHttpApi(baseUrl = ''): KiteApi {
     ...repairMethods({ get, post, put, blob }),
     ...creditMethods({ get, post, put, blob }),
     ...purchasingMethods({ get, post, put, blob }),
+    ...syncMethods({ get, post, send }),
   });
   return api;
 }

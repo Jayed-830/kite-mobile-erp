@@ -200,6 +200,11 @@ public static class PostingRuleTemplates
     public const string CardSettlement = "acct.card_settlement";
     public const string VatSettlement = "vat.settlement";
     public const string VatPayment = "vat.payment";
+    // Phase 12: interbranch transfers at cost (16.4)
+    public const string TransferDispatch = "transfer.dispatch";
+    public const string TransferReceipt = "transfer.receipt";
+    public const string TransferClose = "transfer.close";
+    public const string TransferWriteOff = "transfer.write_off";
 
     /// <summary>The posting class of a stocked item: its product type, or "device_used" for a device that is not brand new.</summary>
     public static string ClassOf(string productType, string? condition) =>
@@ -249,7 +254,9 @@ public static class PostingRuleTemplates
     private static readonly string[] SincePhase8 = [RepairDeposit, RepairDepositRefund, RepairParts, RepairCost];
     private static readonly string[] SincePhase9 = [RepairOutsideWork, CommissionAccrual, CommissionPayout];
     private static readonly string[] SincePhase10 = [CreditPayment, CreditWriteOff, CreditInterbranchOut, CreditInterbranchIn, CreditOpening, SupplierOpening];
-    private static readonly string[] SincePhase11 = [PurchReceipt, PurchInvoice, PurchReturn, PurchPayment, Expense, CardSettlement, VatSettlement, VatPayment];
+    private static readonly string[] SincePhase11 = [PurchReceipt, PurchInvoice, PurchReturn, PurchPayment, Expense, CardSettlement, VatSettlement, VatPayment,
+        // Phase 12's transfer rules are new kinds too: no earlier default to upgrade from.
+        TransferDispatch, TransferReceipt, TransferClose, TransferWriteOff];
 
     /// <summary>
     /// The Phase 4 defaults (version 1), before used devices had their own accounts. A business whose stored rule is
@@ -456,6 +463,23 @@ public static class PostingRuleTemplates
         (VatPayment, new("VAT paid to the Tax Authority (or refunded): VAT payable against the bank", [
             new("debit", Code("2210"), "amount"),
             new("credit", Code("1200"), "amount"),
+        ])),
+        (TransferDispatch, new("Stock sent to another branch: goods in transit against inventory by product class, at cost", [
+            new("debit", Code("1450"), "stock_by_class"),
+            new("credit", By("product_type", inventory), "stock_by_class"),
+        ])),
+        (TransferReceipt, new("Stock received from another branch: inventory by product class against what is owed to that branch, at the sender's cost", [
+            new("debit", By("product_type", inventory), "stock_by_class"),
+            new("credit", Code("2500"), "value"),
+        ])),
+        (TransferClose, new("The receiving branch took the goods: owed by that branch against goods in transit", [
+            new("debit", Code("1310"), "value"),
+            new("credit", Code("1450"), "value"),
+        ])),
+        (TransferWriteOff, new("What a transfer is missing, written off by the branch that bears it: against goods in transit (sender) or what is owed to the sender (receiver)", [
+            new("debit", Code("6700"), "loss"),
+            new("credit", Code("1450"), "sender_loss"),
+            new("credit", Code("2500"), "receiver_loss"),
         ])),
     ];
 }

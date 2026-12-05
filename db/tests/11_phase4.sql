@@ -171,5 +171,5 @@ SELECT kt.assert((SELECT count(*) FROM sales.sale) = 4, 'branch A sees its four 
 RESET ROLE;
 RESET kite.branch_ids;
 
-SELECT kt.assert((SELECT count(*) FROM iam.permission WHERE code LIKE 'CATALOG.%' OR code LIKE 'INV.%') = 6, 'catalog and inventory permissions seeded');
+SELECT kt.assert((SELECT count(*) FROM iam.permission WHERE code LIKE 'CATALOG.%' OR code LIKE 'INV.%') = 8, 'catalog and inventory permissions seeded (with the Phase 12 transfer permissions)');
 SELECT 'phase 4 database tests passed' AS result;

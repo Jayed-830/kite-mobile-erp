@@ -35,6 +35,7 @@ public static class SetupEndpoints
         ("margin_self_invoice", "SI"), ("store_credit", "SC"), ("repair_deposit", "DEP"), ("comm_payout", "COM"),
         ("credit_write_off", "WO"), ("opening_balance", "OB"), ("supplier_provisional", "SP"),
         ("purchase_invoice", "PI"), ("supplier_return", "DN"), ("supplier_payment", "PV"), ("expense", "EX"), ("card_settlement", "CS"), ("manual_journal", "MJ"),
+        ("transfer", "TR"), ("transfer_receipt", "TRR"),
     ];
 
     public static void Map(WebApplication app)

@@ -523,6 +523,55 @@ jobs:
           name: phase11-report
           path: phase11-report.json
 
+  phase12-exit-gate:
+    name: Phase 12 exit gate (three branch servers and head office trade while the link is cut and transfer stock in a ring; after reconnecting nothing is lost or doubled, head office holds each branch's books, the same IMEI at two offline branches is held at both, every ledger check is clean and interbranch eliminates; repeats, gaps, out of order, one version behind, version gate, sync files, a forged origin, failed events and re-baseline)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: The sync protocol vectors are what the independent Python implementation writes
+        run: |
+          python3 tests/vectors/generators/sync_vectors.py
+          git diff --exit-code tests/vectors/sync-protocol-vectors.json
+      - run: dotnet build Kite.slnx -c Release
+      - name: Head office and three branch servers, each on its own database, through every sync and conflict scenario of 23.2
+        env:
+          KITE_TEST_PG: "Host=localhost;Port=5432;Username=postgres;Password=postgres"
+          KITE_P12_SALES: "40"
+          KITE_P12_REPORT: ${{ github.workspace }}/phase12-report.json
+        run: dotnet test tests/Kite.IntegrationTests -c Release --no-build --filter "FullyQualifiedName~Phase12ExitGateTests|FullyQualifiedName~Phase12Tests" --logger "console;verbosity=detailed"
+      - name: Report
+        if: always()
+        run: |
+          test -f phase12-report.json && cat phase12-report.json
+          test -f phase12-report.json && python3 - >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json
+          d = json.load(open('phase12-report.json'))
+          print('### Phase 12 exit gate\n')
+          print(f"{d['salesPerBranch']} sales per branch while offline, {d['transfers']} transfers in a ring, in {d['seconds']['total']} s (catch-up {d['seconds']['catchUp']} s).\n")
+          print('| Branch | Sales | Sales total | Events sent | Stored at head office |\n| --- | ---: | ---: | ---: | ---: |')
+          for b in d['branches']: print(f"| {b['branch']} | {b['sales']} | {b['salesTotal']} | {b['eventsSent']} | {b['eventsStoredAtHeadOffice']} |")
+          print(f"\nConsolidated sales {d['consolidatedSales']} = sum of branches {d['sumOfBranches']}; interbranch {d['interbranch']}; duplicate-IMEI conflicts {d['duplicateImeiConflicts']}; problems: {len(d['problems'])}.")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase12-report
+          path: phase12-report.json
+
   pocs-linux:
     name: Proofs of concept (QuestPDF Arabic, ESC/POS raster, SQLCipher)
     runs-on: ubuntu-latest
@@ -1474,3 +1523,87 @@ jobs:
         with:
           name: e2e-phase11-screenshots
           path: ${{ runner.temp }}/e2e-phase11-shots/
+
+  e2e-phase12:
+    name: End-to-end Phase 12 (head office and two branch servers on their own databases joined with certificates; the catalog reaches them by sync; a transfer with a phone sent at Sohar, received short at Nizwa, written off and closed at both ends; a duplicate customer merged; head office stopped and Sohar's events carried in an encrypted .kitesync file; Arabic)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Create the three databases and roles (the installer's job on each server in production)
+        run: |
+          for db in kite_main kite_b02 kite_b03; do
+            createdb $db
+            psql -v ON_ERROR_STOP=1 -d $db -f db/bootstrap/00_bootstrap.sql
+          done
+          psql -v ON_ERROR_STOP=1 -d kite_main -c "ALTER ROLE kite_migrator PASSWORD 'e2e-migrator'; ALTER ROLE kite_app PASSWORD 'e2e-app';"
+      - name: Build the web app into the server, and the server
+        run: |
+          bash scripts/build-web.sh
+          dotnet build src/server/Kite.Host -c Release
+      - name: Start the Nextdab stub (checks its signing against the Nextdab Admin vectors first)
+        working-directory: e2e
+        run: |
+          npm ci
+          STUB_KEY_FILE="$RUNNER_TEMP/stub-key.txt" nohup node nextdab-stub.mjs > "$RUNNER_TEMP/stub.log" 2>&1 &
+          for i in $(seq 1 20); do [ -s "$RUNNER_TEMP/stub-key.txt" ] && break; sleep 1; done
+          cat "$RUNNER_TEMP/stub.log"
+          test -s "$RUNNER_TEMP/stub-key.txt"
+      - name: Browser walk-through (the script starts the three servers, and stops and restarts head office)
+        working-directory: e2e
+        env:
+          KITE_HOST_DIR: ${{ github.workspace }}/src/server/Kite.Host
+          WORK_DIR: ${{ runner.temp }}/e2e12
+          STUB_KEY_FILE: ${{ runner.temp }}/stub-key.txt
+          MAIN_PG: Host=localhost;Port=5432;Database=kite_main
+          B02_PG: Host=localhost;Port=5432;Database=kite_b02
+          B03_PG: Host=localhost;Port=5432;Database=kite_b03
+          SHOTS_DIR: ${{ runner.temp }}/e2e-phase12-shots
+        run: node phase12.mjs
+      - name: Databases after the walk-through (outbox, inbox, cursors, conflicts, transfers, stock)
+        if: always()
+        run: |
+          for db in kite_main kite_b02 kite_b03; do
+            echo "=== $db ==="
+            psql -d $db -c "SELECT status, count(*), max(origin_seq) FROM sync.outbox GROUP BY status;" || true
+            psql -d $db -c "SELECT s.name, i.status, i.via, count(*) FROM sync.inbox i LEFT JOIN core.server s ON s.id = i.origin_server_id GROUP BY 1, 2, 3 ORDER BY 1;" || true
+            psql -d $db -c "SELECT s.name, c.direction, c.last_acked_seq, c.last_applied_seq, c.gate_seq FROM sync.peer_cursor c LEFT JOIN core.server s ON s.id = c.peer_server_id;" || true
+            psql -d $db -c "SELECT kind, status, resolution, resolution_note FROM sync.conflict ORDER BY opened_at;" || true
+            psql -d $db -c "SELECT t.number, t.status, fb.code AS from_branch, tb.code AS to_branch, t.total_cost FROM inv.transfer t JOIN core.branch fb ON fb.id = t.branch_id JOIN core.branch tb ON tb.id = t.to_branch_id;" || true
+            psql -d $db -c "SELECT b.code, v.sku, sb.qty, sb.value FROM inv.stock_balance sb JOIN core.branch b ON b.id = sb.branch_id JOIN catalog.variant v ON v.id = sb.variant_id ORDER BY 1, 2;" || true
+          done
+      - name: Print screenshots for review
+        if: always()
+        run: |
+          for f in "$RUNNER_TEMP"/e2e-phase12-shots/*.jpg; do
+            [ -f "$f" ] || continue
+            echo "SHOT-BEGIN $(basename "$f")"; base64 -w 40000 "$f"; echo "SHOT-END"
+          done
+      - name: Server logs
+        if: always()
+        run: |
+          for f in main b02 b03; do echo "=== $f ==="; tail -n 150 "$RUNNER_TEMP/e2e12/$f.log" || true; done
+          echo "=== stub ==="; cat "$RUNNER_TEMP/stub.log" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-phase12-screenshots
+          path: ${{ runner.temp }}/e2e-phase12-shots/

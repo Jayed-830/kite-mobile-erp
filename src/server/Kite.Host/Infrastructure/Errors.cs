@@ -93,6 +93,8 @@ public static class ErrorHandling
             "KT083" => (409, ErrorCodes.PurchInvoiceState, Sentence(pg.MessageText), null),
             "KT084" => (409, ErrorCodes.PurchAllocation, Sentence(pg.MessageText), null),
             "KT085" => (409, ErrorCodes.VatReturnState, Sentence(pg.MessageText), null),
+            "KT090" => (409, ErrorCodes.SyncConflictState, Sentence(pg.MessageText), null),
+            "KT091" => (409, ErrorCodes.TransferState, Sentence(pg.MessageText), null),
             _ => (500, ErrorCodes.Internal, "A database error occurred.", null),
         },
         _ => (500, ErrorCodes.Internal, "Unexpected error. Quote the trace ID to support.", null),

@@ -53,6 +53,8 @@ import { AccountingPage, JournalPage, ManualJournalPage } from './accounting/Acc
 import { StatementsPage } from './accounting/StatementsPage';
 import { VatPage, VatReturnPage } from './accounting/VatPage';
 import { ExpensesPage } from './expenses/ExpensesPage';
+import { SyncPage } from './sync/SyncPage';
+import { TransferPage, TransfersPage } from './transfers/TransfersPage';
 
 function Guarded() {
   const { stage } = useAuth();
@@ -126,6 +128,9 @@ function AppRoutes() {
         <Route path="accounting/vat" element={<VatPage />} />
         <Route path="accounting/vat/:id" element={<VatReturnPage />} />
         <Route path="expenses" element={<ExpensesPage />} />
+        <Route path="sync" element={<SyncPage />} />
+        <Route path="transfers" element={<TransfersPage />} />
+        <Route path="transfers/:id" element={<TransferPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/app" replace />} />
     </Routes>

@@ -456,7 +456,7 @@ public static partial class CatalogEndpoints
             var dto = await db.InTransactionAsync(http.User.ScopeOf(), http.ActorOf(), async t =>
             {
                 var id = t.NewId();
-                var number = await DocNumbers.NextAsync(t, server.BusinessId!.Value, null, "customer", 2000, "C");
+                var number = await DocNumbers.NextCustomerAsync(t, server.BusinessId!.Value);
                 Guid? originBranch = http.User.TerminalIdOf() is { } tid ? (await PosTerminals.ByIdAsync(t, tid)).BranchId : server.BranchId;
                 await t.ExecuteAsync("""
                     INSERT INTO crm.customer (id, business_id, number, kind, name_en, name_ar, phone_e164, email, vat_number, cr_number, address_en, address_ar,

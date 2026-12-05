@@ -95,7 +95,12 @@ public sealed class ServerTests(KiteServerFixture fx)
         Assert.Equal(5.00m, await fx.QueryDbAsync<decimal>("SELECT discount_limit_percent FROM iam.role WHERE code = 'cashier'"));
         Assert.True(await fx.QueryDbAsync<bool>("SELECT bool_and(origin_seq = rn) FROM (SELECT origin_seq, row_number() OVER (ORDER BY origin_seq) rn FROM sync.outbox) x"),
             "outbox sequence is gap-free");
-        Assert.Equal(0L, await fx.QueryDbAsync<long>("SELECT count(*) FROM sync.outbox WHERE payload::text ILIKE '%argon2%'"));
+        // Password hashes travel only as users' rows replicated to the branches they work at (Phase 12, 18.x), never in other events.
+        Assert.Equal(0L, await fx.QueryDbAsync<long>("SELECT count(*) FROM sync.outbox WHERE event_type <> 'sync.changes' AND payload::text ILIKE '%argon2%'"));
+        Assert.Equal(0L, await fx.QueryDbAsync<long>("""
+            SELECT count(*) FROM sync.outbox o, jsonb_array_elements(coalesce(o.payload->'rows', '[]')) x
+             WHERE o.event_type = 'sync.changes' AND x::text ILIKE '%argon2%' AND (x->>'t' <> 'iam.user' OR x->'g' IS NULL)
+            """));
     }
 
     [PgFact]

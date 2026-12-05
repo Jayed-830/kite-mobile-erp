@@ -157,7 +157,8 @@ try {
   check(inspect.fingerprintCode === reg.fingerprintCode, `the branch sees head office's security code ${reg.fingerprintCode}`);
   await api(BRANCH, 'POST', '/api/v1/setup/join', { mainUrl: 'https://localhost:5443', setupCode: code('branch'), token: reg.token, confirmedFingerprint: inspect.fingerprint, serverName: 'SOHAR-PC' });
   let br = await token(BRANCH);
-  await product(BRANCH, br);   // the catalog is copied to branches by the full sync of Phase 12; here the item is made on both
+  // Phase 12: the catalog comes from head office (it is head-office data a branch server does not edit).
+  await until('head office\'s iPhone item reached the branch', async () => (await api(BRANCH, 'GET', `/api/v1/pos/items?q=IP13&branchId=${b02.id}`, undefined, br)).length === 1);
   await until('the branch reaches head office', async () => (await api(BRANCH, 'GET', '/api/v1/devices/central-status', undefined, br)).headOfficeReachable === true);
 
   step('1. head office receives an iPhone; it is confirmed at once');

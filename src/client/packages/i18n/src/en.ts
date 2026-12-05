@@ -6,6 +6,7 @@ import { repairEn } from './en.repair';
 import { commEn } from './en.comm';
 import { creditEn } from './en.credit';
 import { purchEn } from './en.purch';
+import { syncEn } from './en.sync';
 // English strings. Arabic (ar.ts) must have exactly the same keys; a test enforces it.
 export const en = {
   ...posEn,
@@ -16,6 +17,7 @@ export const en = {
   ...commEn,
   ...creditEn,
   ...purchEn,
+  ...syncEn,
   app: {
     name: 'KITE MOBILE ERP',
     by: 'by Nextdab',
@@ -50,6 +52,8 @@ export const en = {
     none: 'None',
   },
   nav: {
+    sync: 'Synchronisation',
+    transfers: 'Transfers',
     pos: 'Point of sale',
     sales: 'Sales',
     salesReports: 'Sales and shifts',
@@ -607,6 +611,18 @@ export const en = {
       'WA-002': 'WhatsApp allows a typed reply only within 24 hours of the customer’s last message. Call the customer instead.',
       'WA-003': 'WhatsApp updates need the customer’s mobile number and agreement.',
       'WA-004': 'This server’s internet address for WhatsApp is not set. Nextdab makes it for the main server.',
+      'SYN-001': 'Events are missing in between: the sender resends from what is expected.',
+      'SYN-002': 'A server sent events that are not its own. They were refused and head office was alerted.',
+      'SYN-003': 'The batch’s signature does not match: it was changed on the way or signed by another server.',
+      'SYN-004': 'The other server runs a version this one cannot talk to. Update the older one.',
+      'SYN-005': 'Head office manages this. Change it at head office: it reaches this branch at the next synchronisation.',
+      'SYN-006': 'That sync file cannot be used here: it is for another server, damaged, or not a KITE sync file.',
+      'SYN-007': 'This conflict is already settled.',
+      'SYN-008': 'Head office already holds more of this branch’s events than this server has (restored from an older backup?). Call Nextdab support before trading.',
+      'TRF-001': 'The transfer is not in a state for this: it may already be received, closed or not yet here.',
+      'TRF-002': 'More than was sent, is still on the way, or is in stock: check the quantities.',
+      'TRF-003': 'Choose another branch: stock goes from one branch to a different one, received only where it was sent.',
+      'TRF-004': 'That phone is not in stock at this branch, or not on this transfer.',
     },
   },
 };

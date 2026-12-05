@@ -1,13 +1,14 @@
 // In-memory Phase 4 server for tests, `npm run dev:mock` and design review: catalog, stock, customers, shifts, sales,
 // returns, approvals, printers. Prices and totals use the same arithmetic as the real server (@kite/pos), but the real
 // server is the source of truth and checks everything again.
-import { ApiError, type CreditApi, type PurchasingApi, type RepairApi, type DeviceApi, type DeviceIdentityApi, type TradeInApi, type ApprovalAction, type ApprovalRow, type Balance, type Customer, type PosApi, type PosItem, type PosPolicy, type Printer, type ProductView,
+import { ApiError, type CreditApi, type PurchasingApi, type SyncApi, type RepairApi, type DeviceApi, type DeviceIdentityApi, type TradeInApi, type ApprovalAction, type ApprovalRow, type Balance, type Customer, type PosApi, type PosItem, type PosPolicy, type Printer, type ProductView,
   type SaleDetail, type SaleLine, type SaleListRow, type Shift, type ShiftFigures, type TenderInput, type Terminal, type Tokens, type User } from '@kite/api';
 import { createMockDevices } from './mockDevices';
 import { createMockTradeIn } from './mockTradeIn';
 import { createMockRepairs } from './mockRepairs';
 import { createMockCredit } from './mockCredit';
 import { createMockPurchasing } from './mockPurch';
+import { createMockSync } from './mockSync';
 import { apportionReturn, checkTenders, countTotal, fromBaisa, PosError, priceLine, qrPayload, toBaisa, toNumber, totals, UNLIMITED, type Item, type ReceiptModel, type Tender } from '@kite/pos';
 
 export interface MockPosContext {
@@ -40,7 +41,7 @@ const n = (b: bigint) => toNumber(b);
 interface StockRow { qty: bigint; value: bigint }
 interface MockSale { detail: SaleDetail; shiftId: string; terminalId: string; payments: { method: string; amount: bigint; cardTerminal: string | null; tendered: bigint | null; change: bigint | null; tradeInId: string | null }[] }
 
-export function createMockPos(ctx: MockPosContext): PosApi & DeviceApi & DeviceIdentityApi & TradeInApi & RepairApi & CreditApi & PurchasingApi {
+export function createMockPos(ctx: MockPosContext): PosApi & DeviceApi & DeviceIdentityApi & TradeInApi & RepairApi & CreditApi & PurchasingApi & SyncApi {
   const products: ProductView[] = [];
   const stock = new Map<string, StockRow>();
   const customers: Customer[] = [];
@@ -259,9 +260,15 @@ export function createMockPos(ctx: MockPosContext): PosApi & DeviceApi & DeviceI
     item: (vid) => posItem(vid), stockIn: (vid, q, cost) => move(vid, q, cost), stockOf: (vid) => stock.get(vid)?.qty ?? 0n,
     receiveUnit: (vid, input, cost) => { const u = dev.receive(vid, input, cost); return { id: u.id, status: u.status }; }, roles: () => ctx.roles?.() ?? [], taxCodeId: ctx.taxCodeId,
   });
+  // Phase 12: head office's view of the branch servers, and transfers that move the same stock.
+  const sy = createMockSync({
+    need: ctx.need, can: (p) => can(ctx.need(), p), next, branches: () => ctx.branches?.() ?? [], branchId: ctx.branchId,
+    variants: () => products.flatMap((p) => p.variants.map((v) => v.variant.id)), item: (vid) => posItem(vid), move, stockOf: (vid) => stock.get(vid)?.qty ?? 0n,
+  });
   // A walk-in customer for trade-ins (design review).
   customers.push({ id: id(), number: 'C-000002', kind: 'individual', nameEn: 'Maryam Al Hinai', nameAr: 'مريم الهنائية', phoneE164: '+96899112233', email: null, vatNumber: null, crNumber: null, addressEn: null, addressAr: null, status: 'active', version: 1 });
   rp.seed();
+  if ((ctx.branches?.() ?? []).length > 1) sy.seed();
 
   return {
     ...dev.api,
@@ -270,6 +277,7 @@ export function createMockPos(ctx: MockPosContext): PosApi & DeviceApi & DeviceI
     ...rp.api,
     ...cr.api,
     ...pu.api,
+    ...sy.api,
     async brands() { ctx.need('CATALOG.VIEW'); return delay([]); },
     async createBrand(b) { ctx.need('CATALOG.MANAGE'); return delay({ id: id(), ...b, status: 'active', version: 1 }); },
     async categories() { ctx.need('CATALOG.VIEW'); return delay([]); },

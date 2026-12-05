@@ -4,14 +4,14 @@
 
 Offline-first, multi-branch ERP and POS for mobile phone sales and repair shops. Oman first: OMR with 3 decimals, English and Arabic (right-to-left), Windows desktop and browser.
 
-**Status:** Phase 11 (purchasing and accounting: purchase orders with approval limits by role and branch, sent with a PDF; goods received against the order with IMEIs and landed costs spread by value or quantity; goods received not invoiced kept as a ledger; supplier invoices matched three ways with tolerances, an override with a reason, the price difference split between stock on hand and price variance, one invoice booked for several branches; returns and debit notes; supplier payments oldest first or as head office names them; expenses and card settlements; the chart of accounts, periods soft- and hard-closed per branch with late documents moved to the next open month, manual journals with a second approver and reversal, year-end; trial balance, ledger, profit and loss, balance sheet and cash flow per branch or consolidated; the VAT return worked out from the documents, filed from closed months and settled branch by branch; every subledger checked against its control account every day) is done. See [`docs/phase-11-report.md`](docs/phase-11-report.md), the earlier [`docs/phase-10-report.md`](docs/phase-10-report.md), [`docs/phase-9-report.md`](docs/phase-9-report.md), [`docs/phase-8-report.md`](docs/phase-8-report.md), [`docs/phase-7-report.md`](docs/phase-7-report.md), [`docs/phase-6-report.md`](docs/phase-6-report.md), [`docs/phase-5-report.md`](docs/phase-5-report.md), [`docs/phase-4-report.md`](docs/phase-4-report.md), [`docs/phase-3-report.md`](docs/phase-3-report.md) and [`docs/phase-2-report.md`](docs/phase-2-report.md), and [`docs/architecture-decisions.md`](docs/architecture-decisions.md) for the decisions behind the code. The Phase 1 blueprint is the design reference.
+**Status:** Phase 12 (multi-branch synchronisation: every replicated table captured by database triggers into one signed event per transaction; branch servers send their own operations to head office and take head office's data down, with gaps, repeats and out-of-order batches absorbed, a forged origin refused, events one version older converted and newer ones stopped at a version gate; last-writer-wins field by field for users and customers, duplicate customers merged by a manager, failed events set aside and retried; the same batches carried in encrypted .kitesync files when the network is down; a new branch server starting from a consistent snapshot and a branch taking a fresh copy; transfers between branches through head office, received short, written off by whoever bears the loss and closed at both ends; password hashes only at the branches a user works at) is done. See [`docs/phase-12-report.md`](docs/phase-12-report.md), the earlier [`docs/phase-11-report.md`](docs/phase-11-report.md), [`docs/phase-10-report.md`](docs/phase-10-report.md), [`docs/phase-9-report.md`](docs/phase-9-report.md), [`docs/phase-8-report.md`](docs/phase-8-report.md), [`docs/phase-7-report.md`](docs/phase-7-report.md), [`docs/phase-6-report.md`](docs/phase-6-report.md), [`docs/phase-5-report.md`](docs/phase-5-report.md), [`docs/phase-4-report.md`](docs/phase-4-report.md), [`docs/phase-3-report.md`](docs/phase-3-report.md) and [`docs/phase-2-report.md`](docs/phase-2-report.md), and [`docs/architecture-decisions.md`](docs/architecture-decisions.md) for the decisions behind the code. The Phase 1 blueprint is the design reference.
 
 ## Repository layout
 
 ```text
 db/
   bootstrap/00_bootstrap.sql   one-time database setup by a superuser (roles, extensions)
-  migrations/V0001..V0014      forward-only SQL migrations (run by the server as kite_migrator)
+  migrations/V0001..V0021      forward-only SQL migrations (run by the server as kite_migrator)
   tests/                       SQL tests: immutable ledgers, balanced journals, RLS, audit chain, outbox, revocation, licences, stock, sales, printers, devices
 src/server/
   Kite.Platform                IDs (UUIDv7), hybrid logical clock, money, modules, permissions, errors
@@ -25,7 +25,8 @@ src/server/
   Kite.Host                    ASP.NET Core server: setup, sign-in, users, roles, terminals, settings, audit,
                                branches and servers (mTLS sync port), licence and Nextdab check-in, backup agent,
                                catalog, inventory, POS (shifts, approvals, sales, returns), receipts and printing,
-                               emergency intake, devices (units, inspections, refurbishment, reports)
+                               emergency intake, devices (units, inspections, refurbishment, reports), and from
+                               Phase 12 the sync engine (agent, applier, .kitesync files) and transfers between branches
 src/client/
   packages/ui                  design system (tokens, components, RTL, light/dark)
   packages/i18n                English and Arabic strings, number formatting
@@ -37,7 +38,7 @@ tests/
   Kite.UnitTests               unit and property-based tests
   Kite.IntegrationTests        end-to-end tests against a real PostgreSQL
   vectors/                     NEXTDAB PROTOCOL 1 signing vectors (one made by Nextdab Admin 5.14 itself), POS,
-                               device, trade-in, repair, commission, credit and purchase arithmetic vectors (from independent Python implementations), PIN hash vectors
+                               device, trade-in, repair, commission, credit and purchase arithmetic and sync protocol vectors (from independent Python implementations), PIN hash vectors
 e2e/                           browser walk-throughs of real servers (Phase 2; Phase 3 with two servers and a Nextdab stub;
                                Phase 4 the till and back office; Phase 5 phones from receiving to profit; Phase 6 IMEIs
                                across head office and a branch, with head office stopped and restarted; Phase 7
@@ -46,7 +47,9 @@ e2e/                           browser walk-throughs of real servers (Phase 2; P
                                correction at the till and payouts; Phase 10 credit accounts, sales on account in
                                instalments, approvals, payments, holds, statements, the ledger check and suppliers;
                                Phase 11 an order, receipt, three-way match, debit note, payment, expense, manual
-                               journal, the VAT return filed and the statements)
+                               journal, the VAT return filed and the statements; Phase 12 head office and two branch
+                               servers: a transfer received short and closed, a customer merge, and a .kitesync file
+                               carried while head office is down)
 poc/                           Phase 2 proofs of concept
 scripts/                       build helpers
 ```
