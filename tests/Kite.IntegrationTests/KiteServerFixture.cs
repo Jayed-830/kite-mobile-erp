@@ -59,14 +59,7 @@ public sealed class KiteServerFixture : IAsyncLifetime
             await create.ExecuteNonQueryAsync();
         }
         var dbCs = new NpgsqlConnectionStringBuilder(_superCs) { Database = _dbName }.ConnectionString;
-        await using (var conn = new NpgsqlConnection(dbCs))
-        {
-            await conn.OpenAsync();
-            await using var boot = new NpgsqlCommand(Migrator.BootstrapSql(), conn);
-            await boot.ExecuteNonQueryAsync();
-            await using var pw = new NpgsqlCommand("ALTER ROLE kite_migrator PASSWORD 'migrator-test-pw'; ALTER ROLE kite_app PASSWORD 'app-test-pw';", conn);
-            await pw.ExecuteNonQueryAsync();
-        }
+        await TestDb.BootstrapAsync(_superCs, dbCs);
 
         var basis = new NpgsqlConnectionStringBuilder(_superCs) { Database = _dbName };
         var appCs = new NpgsqlConnectionStringBuilder(basis.ConnectionString) { Username = "kite_app", Password = "app-test-pw" }.ConnectionString;

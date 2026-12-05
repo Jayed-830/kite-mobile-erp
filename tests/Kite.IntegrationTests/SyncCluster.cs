@@ -114,14 +114,7 @@ public sealed class SyncNode : IAsyncDisposable
             await create.ExecuteNonQueryAsync();
         }
         var dbCs = new NpgsqlConnectionStringBuilder(superCs) { Database = n.DbName }.ConnectionString;
-        await using (var conn = new NpgsqlConnection(dbCs))
-        {
-            await conn.OpenAsync();
-            await using var boot = new NpgsqlCommand(Migrator.BootstrapSql(), conn);
-            await boot.ExecuteNonQueryAsync();
-            await using var pw = new NpgsqlCommand("ALTER ROLE kite_migrator PASSWORD 'migrator-test-pw'; ALTER ROLE kite_app PASSWORD 'app-test-pw';", conn);
-            await pw.ExecuteNonQueryAsync();
-        }
+        await TestDb.BootstrapAsync(superCs, dbCs);
         var basis = new NpgsqlConnectionStringBuilder(superCs) { Database = n.DbName };
         var appCs = new NpgsqlConnectionStringBuilder(basis.ConnectionString) { Username = "kite_app", Password = "app-test-pw", MaxPoolSize = 30 }.ConnectionString;
         var migCs = new NpgsqlConnectionStringBuilder(basis.ConnectionString) { Username = "kite_migrator", Password = "migrator-test-pw" }.ConnectionString;

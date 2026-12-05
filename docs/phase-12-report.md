@@ -62,7 +62,7 @@ Head office also made 13 sales: consolidated sales 1,016.000 = the sum of the fo
 - transfers: `inv.transfer`, lines, receipts and their lines, write-offs and closes, with their guards, row security for sender and receiver, `inv.receive_unit` and the adoption of a phone's history;
 - `sync.local_branches()` and the device check limited to it; the business-wide interbranch check;
 - number series TR and TRR; the permissions `INV.TRANSFER`, `INV.TRANSFER.WRITE_OFF`, `SYNC.VIEW`, `SYNC.MANAGE`, `SYNC.CONFLICTS`;
-- `00_bootstrap.sql` lets the migrator's functions set replica mode (`GRANT SET ON PARAMETER session_replication_role`).
+- `00_bootstrap.sql` lets the migrator's functions set replica mode (`GRANT SET ON PARAMETER session_replication_role`), and the backup role too, so the weekly restore check can recreate them in its scratch database.
 
 **Server:**
 
@@ -95,7 +95,9 @@ Head office also made 13 sales: consolidated sales 1,016.000 = the sum of the fo
 3. **Joining failed in real deployments** (found by the browser walk-through, not by the in-process tests): head office's TLS certificate was read after its connection had closed. It is copied first.
 4. **The device check flagged phones on their way to a branch**, whose copies carry only the history that came with them. The checks cover only the branches each server keeps (ADR 99).
 5. **Sending a transfer was refused by the database:** the application may not lock stock rows. The stock movements are written first and the transfer valued from them.
-6. Smaller fixes: rows with text arrays could not be read during registration; two parameters named `id` and `Id` collided in receipts; a guard read a column some tables do not have; the Phase 6 walk-through created the catalog on the branch server, which is now refused (it takes it from head office).
+6. **The weekly restore check failed on CI** (the Phase 3 walk-through): the backup role could not recreate the replica-mode functions in its scratch database. It is granted that one setting too. The check also counted the outbox from event 1, which would fail once old acknowledged events are archived; it now checks there is no gap from the oldest event kept.
+7. **Test servers starting at once on a fresh database cluster** raced to create the same roles (seen on CI only). The test bootstrap takes a lock.
+8. Smaller fixes: rows with text arrays could not be read during registration; two parameters named `id` and `Id` collided in receipts; a guard read a column some tables do not have; the Phase 6 walk-through created the catalog on the branch server, which is now refused (it takes it from head office).
 
 ## Decisions and departures from the blueprint
 
@@ -115,4 +117,4 @@ Departures:
 - **A branch server restored from an older backup is detected, not rebuilt.** It stops sending and both servers alert the owner; rebuilding it from the events head office holds is a support step for now.
 - **Some data keeps its own channel.** The IMEI register (Phase 6), customer credit (Phase 10) and suppliers (Phase 11) still travel by the heartbeat channels built for them; the audit chain stays on the server that wrote it, where it is verified. Civil IDs and repair passcodes stay at the branch.
 - **No provisional receipt.** A receiver waits for a transfer to arrive by sync (or file) before receiving it.
-- **Upgrading.** Branch servers that joined before 0.12.0 should re-join (or take a fresh copy) to receive head office's full catalog by sync.
+- **Upgrading.** Run the updated `00_bootstrap.sql` as the database superuser before starting 0.12.0 (it adds the two parameter grants the migration needs). Branch servers that joined before 0.12.0 should re-join (or take a fresh copy) to receive head office's full catalog by sync.

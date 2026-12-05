@@ -232,7 +232,8 @@ public sealed class BackupService(KiteDb db, ServerContext server, KeyStore keys
                 await conn.OpenAsync(ct);
                 async Task<T> Q<T>(string sql) { await using var c = new NpgsqlCommand(sql, conn); return (T)(await c.ExecuteScalarAsync(ct))!; }
                 var unbalanced = await Q<long>("SELECT count(*) FROM (SELECT j.id FROM acct.journal j JOIN acct.journal_line l ON l.journal_id = j.id GROUP BY j.id HAVING sum(l.debit) <> sum(l.credit)) x");
-                var outboxOk = await Q<bool>("SELECT count(*) = 0 OR (min(origin_seq) = 1 AND max(origin_seq) = count(*)) FROM sync.outbox");
+                // Gap-free from the oldest event kept: acknowledged events older than the retention are archived oldest first (Phase 12).
+                var outboxOk = await Q<bool>("SELECT count(*) = 0 OR max(origin_seq) - min(origin_seq) + 1 = count(*) FROM sync.outbox");
                 var chainOk = await Q<bool>("SELECT ok FROM audit.verify_chain()");
                 var chainRows = await Q<long>("SELECT rows_checked FROM audit.verify_chain()");
                 checks["journals_balanced"] = unbalanced == 0;
