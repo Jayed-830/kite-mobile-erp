@@ -572,6 +572,49 @@ jobs:
           name: phase12-report
           path: phase12-report.json
 
+  phase13-exit-gate:
+    name: Phase 13 exit gate (head office and three branch servers trade and sync; for every report the consolidated totals equal the sum of the branches and each branch server's own report; every report says per branch how current it is; a branch cut off keeps selling while head office stays at its earlier time, then catches up; the read models match their sources)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: dotnet build Kite.slnx -c Release
+      - name: Every report, consolidated and branch by branch, at head office and at each branch server
+        env:
+          KITE_TEST_PG: "Host=localhost;Port=5432;Username=postgres;Password=postgres"
+          KITE_P13_SALES: "30"
+          KITE_P13_REPORT: ${{ github.workspace }}/phase13-report.json
+        run: dotnet test tests/Kite.IntegrationTests -c Release --no-build --filter "FullyQualifiedName~Phase13ExitGateTests|FullyQualifiedName~Phase13Tests" --logger "console;verbosity=detailed"
+      - name: Report
+        if: always()
+        run: |
+          test -f phase13-report.json && cat phase13-report.json
+          test -f phase13-report.json && python3 - >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json
+          d = json.load(open('phase13-report.json'))
+          print('### Phase 13 exit gate\n')
+          print(f"{d['reports']} reports; {d['branchReportsCompared']} branch reports compared with the branch servers' own; {d['salesPerBranch']} sales per branch; {d['seconds']['total']} s.\n")
+          print('| Branch | Data as of at head office | Its last change |\n| --- | --- | --- |')
+          for b in d['asOf']: print(f"| {b['branch']} | {b['asOf']} | {b['lastChange']} |")
+          c = d['cutOff']
+          print(f"\nCut off: {c['branch']} at {c['cutAt']}; head office stayed as of {c['asOfDuring']} with {c['headOfficeNetDuring']} while the branch had {c['branchNetDuring']}; after reconnecting {c['headOfficeNetAfter']} as of {c['asOfAfter']}. Problems: {len(d['problems'])}.")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase13-report
+          path: phase13-report.json
+
   pocs-linux:
     name: Proofs of concept (QuestPDF Arabic, ESC/POS raster, SQLCipher)
     runs-on: ubuntu-latest
@@ -1607,3 +1650,86 @@ jobs:
         with:
           name: e2e-phase12-screenshots
           path: ${{ runner.temp }}/e2e-phase12-shots/
+
+  e2e-phase13:
+    name: End-to-end Phase 13 (head office and two branch servers on their own databases trade and sync; the owner control panel at head office adds up its branches; consolidated reports equal the sum of the branch reports with each branch's data-as-of time; Excel and PDF downloads; a branch server stopped keeps its earlier time at head office until it is back; a branch server's own reports; Arabic)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Create the three databases and roles (the installer's job on each server in production)
+        run: |
+          for db in kite_main kite_b02 kite_b03; do
+            createdb $db
+            psql -v ON_ERROR_STOP=1 -d $db -f db/bootstrap/00_bootstrap.sql
+          done
+          psql -v ON_ERROR_STOP=1 -d kite_main -c "ALTER ROLE kite_migrator PASSWORD 'e2e-migrator'; ALTER ROLE kite_app PASSWORD 'e2e-app';"
+      - name: Build the web app into the server, and the server
+        run: |
+          bash scripts/build-web.sh
+          dotnet build src/server/Kite.Host -c Release
+      - name: Start the Nextdab stub (checks its signing against the Nextdab Admin vectors first)
+        working-directory: e2e
+        run: |
+          npm ci
+          STUB_KEY_FILE="$RUNNER_TEMP/stub-key.txt" nohup node nextdab-stub.mjs > "$RUNNER_TEMP/stub.log" 2>&1 &
+          for i in $(seq 1 20); do [ -s "$RUNNER_TEMP/stub-key.txt" ] && break; sleep 1; done
+          cat "$RUNNER_TEMP/stub.log"
+          test -s "$RUNNER_TEMP/stub-key.txt"
+      - name: Browser walk-through (the script starts the three servers, and stops and restarts a branch server)
+        working-directory: e2e
+        env:
+          KITE_HOST_DIR: ${{ github.workspace }}/src/server/Kite.Host
+          WORK_DIR: ${{ runner.temp }}/e2e13
+          STUB_KEY_FILE: ${{ runner.temp }}/stub-key.txt
+          MAIN_PG: Host=localhost;Port=5432;Database=kite_main
+          B02_PG: Host=localhost;Port=5432;Database=kite_b02
+          B03_PG: Host=localhost;Port=5432;Database=kite_b03
+          SHOTS_DIR: ${{ runner.temp }}/e2e-phase13-shots
+        run: node phase13.mjs
+      - name: Databases after the walk-through (cursors and completeness, read models, sales by branch)
+        if: always()
+        run: |
+          for db in kite_main kite_b02 kite_b03; do
+            echo "=== $db ==="
+            psql -d $db -c "SELECT s.name, c.direction, c.last_acked_seq, c.last_applied_seq, c.complete_until FROM sync.peer_cursor c LEFT JOIN core.server s ON s.id = c.peer_server_id;" || true
+            psql -d $db -c "SELECT * FROM rpt.branch_as_of();" || true
+            psql -d $db -c "SELECT b.code, sum(net) AS net, sum(tax) AS tax, sum(profit) AS profit FROM rpt.sales_day d JOIN core.branch b ON b.id = d.branch_id GROUP BY 1 ORDER BY 1;" || true
+            psql -d $db -c "SELECT count(*) AS queued FROM rpt.queue;" || true
+            psql -d $db -c "SELECT count(*) AS differences FROM rpt.check();" || true
+          done
+      - name: Print screenshots for review
+        if: always()
+        run: |
+          for f in "$RUNNER_TEMP"/e2e-phase13-shots/*.jpg; do
+            [ -f "$f" ] || continue
+            echo "SHOT-BEGIN $(basename "$f")"; base64 -w 40000 "$f"; echo "SHOT-END"
+          done
+      - name: Server logs
+        if: always()
+        run: |
+          for f in main b02 b03; do echo "=== $f ==="; tail -n 150 "$RUNNER_TEMP/e2e13/$f.log" || true; done
+          echo "=== stub ==="; cat "$RUNNER_TEMP/stub.log" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-phase13-screenshots
+          path: ${{ runner.temp }}/e2e-phase13-shots/

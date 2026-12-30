@@ -2,6 +2,7 @@
 // It mirrors the server's main rules (permissions, module dependencies, password policy) but is
 // NOT the source of truth: the real server enforces everything again.
 import { createMockPos } from './mockPos';
+import { createMockReports } from './mockReports';
 import { ApiError, type Account, type AuditRow, type BackupRun, type Branch, type BranchAdmin, type Business, type KiteApi, type LicenceDetails, type LicenceState, type Me, type Module, type NextdabMessage, type Permission, type RegistrationTokenRow, type Role, type ServerInfo, type TaxCode, type Terminal, type Tokens, type User } from '@kite/api';
 
 const PERMISSIONS: Permission[] = [
@@ -109,6 +110,9 @@ const PERMISSIONS: Permission[] = [
   ['SYNC.VIEW', 'core', 'View synchronisation with branch servers', 'عرض المزامنة مع خوادم الفروع'],
   ['SYNC.MANAGE', 'core', 'Synchronise now, sync files and re-baseline', 'المزامنة الآن وملفات المزامنة وأخذ نسخة جديدة'],
   ['SYNC.CONFLICTS', 'core', 'Settle synchronisation conflicts', 'تسوية تعارضات المزامنة'],
+  ['RPT.VIEW', 'rpt', 'See business reports for the branches the user works at', 'عرض تقارير العمل للفروع التي يعمل بها المستخدم'],
+  ['RPT.EXPORT', 'rpt', 'Export reports to PDF, Excel and CSV (recorded in the audit log)', 'تصدير التقارير إلى PDF وExcel وCSV (يُسجل في سجل التدقيق)'],
+  ['OWNER.DASHBOARD', 'rpt', 'See the owner control panel across all branches', 'عرض لوحة تحكم المالك لجميع الفروع'],
 ].map(([code, moduleCode, descriptionEn, descriptionAr]) => ({ code: code!, moduleCode: moduleCode!, descriptionEn: descriptionEn!, descriptionAr: descriptionAr! }));
 
 const MODULES: Module[] = [
@@ -152,11 +156,12 @@ export function createMockApi(opts: MockOptions): KiteApi {
       'TRADEIN.CREATE', 'TRADEIN.APPROVE', 'TRADEIN.STORE_CREDIT', 'TRADEIN.PAYOUT', 'TRADEIN.VIEW', 'TRADEIN.SETTINGS',
       'REPAIR.VIEW', 'REPAIR.INTAKE', 'REPAIR.WORK', 'REPAIR.ASSIGN', 'REPAIR.CANCEL', 'REPAIR.SETTINGS', 'REPAIR.CREDENTIAL.VIEW', 'NOTIF.SETTINGS', 'NOTIF.REPLY',
       'REPAIR.INVOICE.CORRECT', 'COMM.VIEW', 'COMM.OWN', 'COMM.APPROVE', 'POS.CREDIT_SALE', 'CREDIT.OVERRIDE', 'CREDIT.VIEW', 'CREDIT.RECEIVE', 'SUPPLIER.VIEW', 'SUPPLIER.MANAGE',
-      'PURCH.VIEW', 'PURCH.ORDER', 'PURCH.APPROVE', 'PURCH.RECEIVE', 'PURCH.RETURN', 'EXP.VIEW', 'EXP.CREATE', 'INV.TRANSFER', 'INV.TRANSFER.WRITE_OFF', 'SYNC.VIEW', 'SYNC.CONFLICTS'] },
+      'PURCH.VIEW', 'PURCH.ORDER', 'PURCH.APPROVE', 'PURCH.RECEIVE', 'PURCH.RETURN', 'EXP.VIEW', 'EXP.CREATE', 'INV.TRANSFER', 'INV.TRANSFER.WRITE_OFF', 'SYNC.VIEW', 'SYNC.CONFLICTS',
+      'RPT.VIEW', 'RPT.EXPORT'] },
     { id: id(), code: 'cashier', nameEn: 'Cashier', nameAr: 'أمين صندوق', isSystem: true, version: 1, permissions: ['POS.SELL', 'POS.SHIFT.OPEN', 'POS.RECEIPT.REPRINT', 'CATALOG.VIEW', 'CUSTOMERS.VIEW', 'CUSTOMERS.MANAGE', 'TRADEIN.CREATE', 'TRADEIN.VIEW', 'REPAIR.VIEW', 'REPAIR.INTAKE', 'NOTIF.REPLY'] },
     { id: id(), code: 'accountant', nameEn: 'Accountant', nameAr: 'المحاسب', isSystem: true, version: 1, permissions: ['SETTINGS.VIEW', 'AUDIT.VIEW', 'AUDIT.VERIFY', 'TAX.MANAGE', 'TAX.REVIEW', 'TRADEIN.VIEW', 'COMM.VIEW', 'COMM.PAY', 'CREDIT.VIEW', 'CREDIT.MANAGE', 'CREDIT.RECEIVE', 'CREDIT.WRITE_OFF', 'SUPPLIER.VIEW', 'SUPPLIER.MANAGE', 'SUPPLIER.APPROVE',
       'PURCH.VIEW', 'PURCH.APPROVE', 'PURCH.INVOICE', 'PURCH.INVOICE.OVERRIDE', 'PURCH.PAY', 'PURCH.SETTINGS', 'ACCT.VIEW', 'ACCT.COA.MANAGE', 'ACCT.JOURNAL.MANUAL', 'ACCT.JOURNAL.APPROVE',
-      'ACCT.CONTROL_ACCOUNT.POST', 'ACCT.PERIOD.CLOSE', 'ACCT.YEAR_END', 'ACCT.VAT.RETURN', 'ACCT.CARD_SETTLE', 'EXP.VIEW', 'EXP.CREATE'] },
+      'ACCT.CONTROL_ACCOUNT.POST', 'ACCT.PERIOD.CLOSE', 'ACCT.YEAR_END', 'ACCT.VAT.RETURN', 'ACCT.CARD_SETTLE', 'EXP.VIEW', 'EXP.CREATE', 'POS.REPORTS.VIEW', 'INV.VIEW', 'RPT.VIEW', 'RPT.EXPORT'] },
     { id: id(), code: 'technician', nameEn: 'Technician', nameAr: 'فني', isSystem: true, version: 1, permissions: ['REPAIR.VIEW', 'REPAIR.WORK', 'CATALOG.VIEW', 'CUSTOMERS.VIEW', 'COMM.OWN'] },
   ];
   const passwords = new Map<string, string>([['owner', 'Muscat-Ruwi-2026!'], ['manager', 'Manager-Pass-2026'], ['cashier', 'Cashier-Pass-2026']]);
@@ -247,8 +252,12 @@ export function createMockApi(opts: MockOptions): KiteApi {
     roles: () => roles.map((r) => ({ id: r.id, code: r.code, nameEn: r.nameEn, nameAr: r.nameAr })),
   });
 
+  const rpt = createMockReports({
+    need, can: (p) => permsOf(need()).includes(p), branches: () => branches, branchId: branch.id, moduleOn: (c) => modules.find((m) => m.code === c)?.enabled ?? true,
+  });
   const api: KiteApi = {
     ...pos,
+    ...rpt.api,
     async setupStatus() { return delay({ configured, role: configured ? 'combined' : null }); },
     async setup(req) {
       if (configured) throw problem(409, 'SET-001', 'This server is already set up.');

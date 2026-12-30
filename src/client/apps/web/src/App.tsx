@@ -55,6 +55,7 @@ import { VatPage, VatReturnPage } from './accounting/VatPage';
 import { ExpensesPage } from './expenses/ExpensesPage';
 import { SyncPage } from './sync/SyncPage';
 import { TransferPage, TransfersPage } from './transfers/TransfersPage';
+import { ReportsPage } from './reports/ReportsPage';
 
 function Guarded() {
   const { stage } = useAuth();
@@ -84,6 +85,7 @@ function AppRoutes() {
         <Route path="licence" element={<LicencePage />} />
         <Route path="backups" element={<BackupsPage />} />
         <Route path="account" element={<AccountPage />} />
+        <Route path="reports" element={<ReportsPage />} />
         <Route path="catalog" element={<CatalogPage />} />
         <Route path="inventory" element={<InventoryPage />} />
         <Route path="devices" element={<DevicesPage />} />

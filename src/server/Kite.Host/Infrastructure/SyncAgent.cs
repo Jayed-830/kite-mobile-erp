@@ -96,18 +96,19 @@ public sealed class SyncAgent(KiteDb db, ServerContext server, BranchLinkService
         try
         {
             var main = await link.MainServerIdAsync(ct) ?? throw new InvalidOperationException("This server has not joined head office.");
-            var (events, acked, localMax) = await db.InTransactionAsync(AccessScope.System, ActorContext.System, async t =>
+            var (own, acked, localMax) = await db.InTransactionAsync(AccessScope.System, ActorContext.System, async t =>
             {
                 var a = await SyncStore.CursorAsync(t, main, "out");
-                return (await SyncStore.OwnEventsAsync(t, a + 1, secrets), a,
+                return (await SyncStore.OwnBatchAsync(t, a + 1, secrets), a,
                         await t.ExecuteScalarAsync<long>("SELECT coalesce(max(origin_seq), 0) FROM sync.outbox WHERE origin_server_id = @s", new { s = server.ServerId }));
             }, ct);
+            var events = own.Events;
             if (events.Count == 0) return 0;
             var batchId = Guid.NewGuid();
             using var key = link.OwnKey() ?? throw new InvalidOperationException("The branch certificate key is missing from the data folder.");
             var batch = new SyncBatchDto(batchId, events[0].OriginSeq, events[^1].OriginSeq, SyncRules.Protocol, AppInfo.Version,
                 await AppInfo.SchemaVersionAsync(db, ct), events,
-                Convert.ToBase64String(SyncCrypto.Sign(key, SyncWire.Digest(batchId, events[0].OriginSeq, events[^1].OriginSeq, events))));
+                Convert.ToBase64String(SyncCrypto.Sign(key, SyncWire.Digest(batchId, events[0].OriginSeq, events[^1].OriginSeq, events))), own.CompleteBefore, own.Remaining);
             var started = DateTime.UtcNow;
             var c = await link.MainClientAsync(TimeSpan.FromSeconds(120), ct) ?? throw new InvalidOperationException("Not registered with head office.");
             SyncBatchAck ack;
@@ -305,18 +306,19 @@ public sealed class SyncFiles(KiteDb db, ServerContext server, PkiService pki, B
             var (events, caPem, code) = await db.InTransactionAsync(AccessScope.System, ActorContext.System, async t =>
             {
                 var acked = await SyncStore.CursorAsync(t, main, "out");
-                return (await SyncStore.OwnEventsAsync(t, acked + 1, secrets, MaxFileEvents, long.MaxValue),
+                return (await SyncStore.OwnBatchAsync(t, acked + 1, secrets, MaxFileEvents, long.MaxValue),
                         await t.ExecuteScalarAsync<string>("SELECT cert_pem FROM pki.authority WHERE status = 'active'"),
                         await t.ExecuteScalarAsync<string>("SELECT code FROM core.branch WHERE id = @b", new { b = server.BranchId }));
             }, ct);
-            if (events.Count == 0) throw new KiteException(ErrorCodes.SyncFile, "Head office already has everything from this server: there is nothing to put in a file.", 409);
+            if (events.Events.Count == 0) throw new KiteException(ErrorCodes.SyncFile, "Head office already has everything from this server: there is nothing to put in a file.", 409);
             using var key = link.OwnKey() ?? throw new KiteException(ErrorCodes.SyncFile, "The branch certificate key is missing from the data folder.", 409);
             var batchId = Guid.NewGuid();
-            var batch = new SyncBatchDto(batchId, events[0].OriginSeq, events[^1].OriginSeq, SyncRules.Protocol, AppInfo.Version, await AppInfo.SchemaVersionAsync(db, ct),
-                events, Convert.ToBase64String(SyncCrypto.Sign(key, SyncWire.Digest(batchId, events[0].OriginSeq, events[^1].OriginSeq, events))));
+            var ev = events.Events;
+            var batch = new SyncBatchDto(batchId, ev[0].OriginSeq, ev[^1].OriginSeq, SyncRules.Protocol, AppInfo.Version, await AppInfo.SchemaVersionAsync(db, ct),
+                ev, Convert.ToBase64String(SyncCrypto.Sign(key, SyncWire.Digest(batchId, ev[0].OriginSeq, ev[^1].OriginSeq, ev))), events.CompleteBefore, events.Remaining);
             var plain = JsonSerializer.SerializeToUtf8Bytes(new SyncFileContent("up", batch, null), SyncWire.Json);
             var file = SyncCrypto.SealFile(new SyncCrypto.FileHeader("up", server.BusinessId!.Value, server.ServerId!.Value, main, now), plain, BusinessCa.FromPem(caPem), key);
-            await LogAsync(batchId, main, "file_export", batch.FromSeq, batch.ToSeq, events.Count, file.Length, ct);
+            await LogAsync(batchId, main, "file_export", batch.FromSeq, batch.ToSeq, ev.Count, file.Length, ct);
             return (file, $"KITE-{code}-to-head-office-{now:yyyyMMdd-HHmm}.kitesync");
         }
         if (!server.IsHeadOffice) throw new KiteException(ErrorCodes.NotHeadOffice, "Not a head office server.", 409);

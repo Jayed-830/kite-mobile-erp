@@ -4,7 +4,7 @@
 
 Offline-first, multi-branch ERP and POS for mobile phone sales and repair shops. Oman first: OMR with 3 decimals, English and Arabic (right-to-left), Windows desktop and browser.
 
-**Status:** Phase 12 (multi-branch synchronisation: every replicated table captured by database triggers into one signed event per transaction; branch servers send their own operations to head office and take head office's data down, with gaps, repeats and out-of-order batches absorbed, a forged origin refused, events one version older converted and newer ones stopped at a version gate; last-writer-wins field by field for users and customers, duplicate customers merged by a manager, failed events set aside and retried; the same batches carried in encrypted .kitesync files when the network is down; a new branch server starting from a consistent snapshot and a branch taking a fresh copy; transfers between branches through head office, received short, written off by whoever bears the loss and closed at both ends; password hashes only at the branches a user works at) is done. See [`docs/phase-12-report.md`](docs/phase-12-report.md), the earlier [`docs/phase-11-report.md`](docs/phase-11-report.md), [`docs/phase-10-report.md`](docs/phase-10-report.md), [`docs/phase-9-report.md`](docs/phase-9-report.md), [`docs/phase-8-report.md`](docs/phase-8-report.md), [`docs/phase-7-report.md`](docs/phase-7-report.md), [`docs/phase-6-report.md`](docs/phase-6-report.md), [`docs/phase-5-report.md`](docs/phase-5-report.md), [`docs/phase-4-report.md`](docs/phase-4-report.md), [`docs/phase-3-report.md`](docs/phase-3-report.md) and [`docs/phase-2-report.md`](docs/phase-2-report.md), and [`docs/architecture-decisions.md`](docs/architecture-decisions.md) for the decisions behind the code. The Phase 1 blueprint is the design reference.
+**Status:** Phase 13 (owner control panel and reporting: 24 reports covering sales, new and used phones, trade-ins, accessories, spare parts, stock and its valuation, IMEIs, repairs, technicians and their commissions, customer credit, suppliers, purchases, expenses, VAT, gross and net profit, cash and bank, branch comparison and a consolidated trial balance, each as a screen, PDF, Excel and CSV; consolidated figures equal to the sum of the branches and to each branch server's own, from read models kept by a change queue that follows sync; each branch's "data as of" on every report; exports audited; the owner's panel of today's and this month's figures and alerts across the branches) is done. See [`docs/phase-13-report.md`](docs/phase-13-report.md), the earlier [`docs/phase-12-report.md`](docs/phase-12-report.md), the earlier [`docs/phase-11-report.md`](docs/phase-11-report.md), [`docs/phase-10-report.md`](docs/phase-10-report.md), [`docs/phase-9-report.md`](docs/phase-9-report.md), [`docs/phase-8-report.md`](docs/phase-8-report.md), [`docs/phase-7-report.md`](docs/phase-7-report.md), [`docs/phase-6-report.md`](docs/phase-6-report.md), [`docs/phase-5-report.md`](docs/phase-5-report.md), [`docs/phase-4-report.md`](docs/phase-4-report.md), [`docs/phase-3-report.md`](docs/phase-3-report.md) and [`docs/phase-2-report.md`](docs/phase-2-report.md), and [`docs/architecture-decisions.md`](docs/architecture-decisions.md) for the decisions behind the code. The Phase 1 blueprint is the design reference.
 
 ## Repository layout
 
@@ -26,7 +26,8 @@ src/server/
                                branches and servers (mTLS sync port), licence and Nextdab check-in, backup agent,
                                catalog, inventory, POS (shifts, approvals, sales, returns), receipts and printing,
                                emergency intake, devices (units, inspections, refurbishment, reports), and from
-                               Phase 12 the sync engine (agent, applier, .kitesync files) and transfers between branches
+                               Phase 12 the sync engine (agent, applier, .kitesync files) and transfers between branches,
+                               Phase 13 reports (read models, PDF, Excel, CSV) and the owner control panel
 src/client/
   packages/ui                  design system (tokens, components, RTL, light/dark)
   packages/i18n                English and Arabic strings, number formatting
@@ -49,7 +50,9 @@ e2e/                           browser walk-throughs of real servers (Phase 2; P
                                Phase 11 an order, receipt, three-way match, debit note, payment, expense, manual
                                journal, the VAT return filed and the statements; Phase 12 head office and two branch
                                servers: a transfer received short and closed, a customer merge, and a .kitesync file
-                               carried while head office is down)
+                               carried while head office is down; Phase 13 the owner control panel and consolidated
+                               reports across head office and two branch servers, with Excel and PDF downloads, a
+                               branch server stopped and its "data as of" at head office, and Arabic)
 poc/                           Phase 2 proofs of concept
 scripts/                       build helpers
 ```

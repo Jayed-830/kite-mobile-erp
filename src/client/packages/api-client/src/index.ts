@@ -9,6 +9,7 @@ import { repairMethods, type RepairApi } from './repairs';
 import { creditMethods, type CreditApi } from './credit';
 import { purchasingMethods, type PurchasingApi } from './purchasing';
 import { syncMethods, type SyncApi } from './sync';
+import { reportMethods, type ReportsApi } from './reports';
 export * from './pos';
 export * from './devices';
 export * from './deviceIdentity';
@@ -17,6 +18,7 @@ export * from './repairs';
 export * from './credit';
 export * from './purchasing';
 export * from './sync';
+export * from './reports';
 
 export interface Problem {
   title: string;
@@ -157,7 +159,7 @@ export interface BackupStatus {
 export interface JoinRequest { mainUrl: string; setupCode: string; token: string; confirmedFingerprint: string; serverName?: string }
 
 /** Everything the web app calls. The real client and the in-memory mock both implement it. */
-export interface KiteApi extends PosApi, DeviceApi, DeviceIdentityApi, TradeInApi, RepairApi, CreditApi, PurchasingApi, SyncApi {
+export interface KiteApi extends PosApi, DeviceApi, DeviceIdentityApi, TradeInApi, RepairApi, CreditApi, PurchasingApi, SyncApi, ReportsApi {
   setupStatus(): Promise<{ configured: boolean; role: string | null }>;
   setup(req: SetupRequest): Promise<{ businessId: string; branchId: string; ownerUserId: string }>;
   login(username: string, password: string): Promise<Tokens>;
@@ -364,6 +366,7 @@ export function createHttpApi(baseUrl = ''): KiteApi {
     ...creditMethods({ get, post, put, blob }),
     ...purchasingMethods({ get, post, put, blob }),
     ...syncMethods({ get, post, send }),
+    ...reportMethods({ get, post, send }),
   });
   return api;
 }

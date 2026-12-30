@@ -14,6 +14,7 @@ export function Shell() {
 
   const links: { to: string; label: string; show: boolean; section?: string }[] = [
     { to: '/app', label: t('nav.dashboard'), show: true },
+    { to: '/app/reports', label: t('nav.reports'), show: can(me, 'RPT.VIEW') },
     { to: '/pos', label: t('nav.pos'), show: can(me, 'POS.SELL'), section: t('nav.sales') },
     { to: '/app/sales', label: t('nav.salesReports'), show: can(me, 'POS.REPORTS.VIEW') },
     { to: '/app/approvals', label: t('nav.approvals'), show: can(me, 'APPROVALS.DECIDE') },

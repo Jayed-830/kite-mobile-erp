@@ -153,6 +153,6 @@ function Line({ label, value, strong }: { label: string; value: number; strong?:
 function AsOf({ rows }: { rows: BranchAsOf[] }) {
   const { t, lang } = useI18n();
   return (
-    <p className="muted">{t('acct.dataAsOf')} {rows.map((r) => `${r.code} ${r.onThisServer ? t('acct.now') : formatDateTime(r.asOf, lang)}`).join(' · ')}</p>
+    <p className="muted">{t('acct.dataAsOf')} {rows.map((r) => `${r.code} ${r.onThisServer ? t('acct.now') : r.asOf ? formatDateTime(r.asOf, lang) : t('rpt.asOf.nothingYet')}`).join(' · ')}</p>
   );
 }

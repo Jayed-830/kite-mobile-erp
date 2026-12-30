@@ -8,6 +8,7 @@ import { commAr } from './ar.comm';
 import { creditAr } from './ar.credit';
 import { purchAr } from './ar.purch';
 import { syncAr } from './ar.sync';
+import { rptAr } from './ar.rpt';
 
 // Arabic strings: first draft for professional review (blueprint 20.1).
 export const ar: Dictionary = {
@@ -20,6 +21,7 @@ export const ar: Dictionary = {
   ...creditAr,
   ...purchAr,
   ...syncAr,
+  ...rptAr,
   app: {
     name: 'كايت موبايل ERP',
     by: 'من نكستداب',
@@ -55,6 +57,8 @@ export const ar: Dictionary = {
   },
   nav: {
     sync: 'المزامنة',
+    reports: 'التقارير',
+    owner: 'لوحة تحكم المالك',
     transfers: 'التحويلات',
     pos: 'نقطة البيع',
     sales: 'المبيعات',

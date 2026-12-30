@@ -121,6 +121,10 @@ public static class Permissions
     public const string SyncView = "SYNC.VIEW";
     public const string SyncManage = "SYNC.MANAGE";
     public const string SyncConflicts = "SYNC.CONFLICTS";
+    // Phase 13 (V0022)
+    public const string RptView = "RPT.VIEW";
+    public const string RptExport = "RPT.EXPORT";
+    public const string OwnerDashboard = "OWNER.DASHBOARD";
 
     public static readonly IReadOnlyList<string> All = typeof(Permissions)
         .GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
@@ -163,6 +167,7 @@ public static class RoleTemplates
             Permissions.PurchView, Permissions.PurchOrder, Permissions.PurchApprove, Permissions.PurchReceive, Permissions.PurchReturn,
             Permissions.ExpView, Permissions.ExpCreate,
             Permissions.InvTransfer, Permissions.InvTransferWriteOff, Permissions.SyncView, Permissions.SyncManage,
+            Permissions.RptView, Permissions.RptExport,
         ]),
         new("senior_cashier", "Senior cashier", "أمين صندوق أول",
             [Permissions.PosSell, Permissions.PosCreditSale, Permissions.PosDrawerNoSale, Permissions.PosReceiptReprint,
@@ -179,7 +184,7 @@ public static class RoleTemplates
         new("inventory_controller", "Inventory controller", "مراقب المخزون",
             [Permissions.DeviceImeiManualEntry, Permissions.CatalogView, Permissions.CatalogManage, Permissions.InvView, Permissions.InvAdjust, Permissions.InvCount,
              Permissions.DeviceView, Permissions.DeviceInspect, Permissions.DeviceCount, Permissions.DeviceImeiCorrect, Permissions.PurchView, Permissions.PurchReceive,
-             Permissions.InvTransfer, Permissions.SyncView]),
+             Permissions.InvTransfer, Permissions.SyncView, Permissions.RptView]),
         new("purchasing_officer", "Purchasing officer", "مسؤول المشتريات", [Permissions.DeviceImeiManualEntry, Permissions.SupplierView, Permissions.SupplierManage,
             Permissions.PurchView, Permissions.PurchOrder, Permissions.PurchApprove, Permissions.PurchReceive, Permissions.PurchInvoice, Permissions.PurchReturn,
             Permissions.CatalogView, Permissions.InvView]),
@@ -194,6 +199,7 @@ public static class RoleTemplates
             Permissions.AcctView, Permissions.AcctJournalApprove, Permissions.AcctVatReturn, Permissions.AcctYearEnd, Permissions.AcctCardSettle,
             Permissions.AcctControlAccountPost, Permissions.ExpView, Permissions.ExpCreate,
             Permissions.SyncView, Permissions.SyncConflicts, Permissions.InvTransferWriteOff,
+            Permissions.RptView, Permissions.RptExport,
         ]),
     ];
 }

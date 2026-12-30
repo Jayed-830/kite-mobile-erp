@@ -459,12 +459,19 @@ public static class AcctCore
     });
 
     // ================================================================ statements (17.7)
-    /// <summary>"Data as of" for every branch: now for the branches this server keeps; a branch server's last contact for the others (its journals arrive with sync).</summary>
-    private static async Task<object> AsOfAsync(DbTx t) => (await BranchesAsync(t)).Select(b => new
+    /// <summary>
+    /// "Data as of" for every branch this server holds (Phase 13, blueprint 17.7): now for the branches it keeps; for a branch with its own server, the time
+    /// up to which head office holds and has applied everything the branch recorded (null when nothing has come yet).
+    /// </summary>
+    private static async Task<object> AsOfAsync(DbTx t)
     {
-        branchId = b["id"], code = b["code"], nameEn = b["nameEn"], nameAr = b["nameAr"],
-        asOf = b["branchServerSeenAt"] ?? (object)t.Clock.UtcNow, onThisServer = b["branchServerSeenAt"] is null,
-    }).ToList();
+        var now = t.Clock.UtcNow;
+        return (await RptCore.BranchAsOfAsync(t)).Select(b => new
+        {
+            branchId = b.BranchId, code = b.Code, nameEn = b.NameEn, nameAr = b.NameAr,
+            asOf = b.KeptHere ? now : b.AsOfUtc, onThisServer = b.KeptHere,
+        }).ToList();
+    }
 
     private static (DateOnly From, DateOnly To) Range(DateOnly? from, DateOnly? to, BusinessInfo biz, IClock clock)
     {

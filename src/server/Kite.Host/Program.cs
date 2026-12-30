@@ -65,6 +65,8 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<SyncAgent>());
 builder.Services.AddSingleton<SyncApplier>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<SyncApplier>());
 builder.Services.AddSingleton<SyncFiles>();
+// Phase 13: the report read models are kept current between reports (blueprint 9.7).
+builder.Services.AddHostedService<ReportRefresher>();
 
 // Kestrel: the web/API addresses from configuration ("urls"), plus the TLS sync port on which branch servers
 // register and send heartbeats with their client certificates (blueprint 18.1, 18.4).
@@ -147,6 +149,7 @@ AccountingDeskEndpoints.Map(app);
 SyncEndpoints.Map(app);
 TransferEndpoints.Map(app);
 ExpenseEndpoints.Map(app);
+ReportEndpoints.Map(app);
 
 // The web app (built into wwwroot) handles every non-API route; unknown API routes are 404.
 app.MapFallback(async ctx =>

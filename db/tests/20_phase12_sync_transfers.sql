@@ -318,6 +318,7 @@ SELECT kt.assert(NOT EXISTS (SELECT 1 FROM sync.outbox WHERE status = 'acked' AN
 -- Kept at each server: sessions, terminals, printers, parked carts, approvals, backups, number series, licence and control
 -- state, certificates, the audit chain (verified where it is written), WhatsApp traffic, the ledger check's results.
 -- Carried by their own channels (Phases 6, 10, 11): the IMEI register and its conflicts, customer credit, suppliers and their ledger.
+-- Derived on each server from what it holds (Phase 13): the report read models and their queue.
 SELECT kt.assert(NOT EXISTS (
   SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
    WHERE c.relkind IN ('r','p') AND n.nspname NOT IN ('pg_catalog','information_schema','sync','public','kt')
@@ -331,5 +332,6 @@ SELECT kt.assert(NOT EXISTS (
        'inv.reservation','lic.command','lic.control_state','lic.licence','lic.message','lic.web_state','notif.gateway_event','notif.gateway_message',
        'notif.inbound_message','notif.outbound_message','notif.relay_state','notif.settings','notif.suppression','notif.test_chat','notif.webhook_seen',
        'ops.backup_run','pki.authority','pki.certificate','pki.crl','purch.supplier','purch.supplier_entry_ack','purch.supplier_ledger','purch.supplier_push',
-       'repair.photo','repair.transition','sales.parked_cart','sales.printer','tax.vat_return'])),
+       'repair.photo','repair.transition','sales.parked_cart','sales.printer','tax.vat_return',
+       'rpt.queue','rpt.sales_day','rpt.sales_docs_day','rpt.ledger_day'])),
   'every table has a sync rule or is listed as kept where it is');

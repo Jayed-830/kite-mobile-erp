@@ -4,6 +4,7 @@ import { can } from '@kite/api';
 import { useI18n } from '@kite/i18n';
 import { Badge, Card, PageHeader } from '@kite/ui';
 import { useApi, useAuth } from '../core';
+import { OwnerPanel } from '../reports/OwnerPanel';
 
 export function DashboardPage() {
   const api = useApi();
@@ -18,6 +19,7 @@ export function DashboardPage() {
   return (
     <div className="stack">
       <PageHeader title={t('dashboard.welcome', { name: pick(me.user.displayNameEn, me.user.displayNameAr) })} />
+      {can(me, 'OWNER.DASHBOARD') && <OwnerPanel />}
       <Card>
         <div className="stack">
           <h2>{t('dashboard.checklist')}</h2>

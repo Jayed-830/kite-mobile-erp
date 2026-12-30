@@ -146,7 +146,8 @@ export interface ManualDetail {
     journalNumber: string | null; reversalJournalId: string | null; reversalNumber: string | null; reversedReason: string | null; createdAt: string; approvalAbove: number };
   lines: { lineNo: number; accountId: string; accountCode: string; accountNameEn: string; accountNameAr: string; isControl: boolean; branchId: string; branchCode: string; debit: number; credit: number; memo: string | null }[];
 }
-export interface BranchAsOf { branchId: string; code: string; nameEn: string; nameAr: string; asOf: string; onThisServer: boolean }
+/** A branch's figures and how current they are: null when head office has not received anything from its server yet. */
+export interface BranchAsOf { branchId: string; code: string; nameEn: string; nameAr: string; asOf: string | null; onThisServer: boolean }
 export interface TrialBalance {
   from: string; to: string; branchId: string | null; earlierResult: number; balanced: boolean; asOf: BranchAsOf[];
   rows: { id: string; code: string; nameEn: string; nameAr: string; type: AccountKind; isControl: boolean; opening: number; debit: number; credit: number; closing: number }[];

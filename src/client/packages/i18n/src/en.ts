@@ -7,6 +7,7 @@ import { commEn } from './en.comm';
 import { creditEn } from './en.credit';
 import { purchEn } from './en.purch';
 import { syncEn } from './en.sync';
+import { rptEn } from './en.rpt';
 // English strings. Arabic (ar.ts) must have exactly the same keys; a test enforces it.
 export const en = {
   ...posEn,
@@ -18,6 +19,7 @@ export const en = {
   ...creditEn,
   ...purchEn,
   ...syncEn,
+  ...rptEn,
   app: {
     name: 'KITE MOBILE ERP',
     by: 'by Nextdab',
@@ -53,6 +55,8 @@ export const en = {
   },
   nav: {
     sync: 'Synchronisation',
+    reports: 'Reports',
+    owner: 'Owner control panel',
     transfers: 'Transfers',
     pos: 'Point of sale',
     sales: 'Sales',

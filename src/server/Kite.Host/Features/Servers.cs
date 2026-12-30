@@ -31,7 +31,8 @@ public sealed record RegisterBranchRequest(string Token, string CsrPem, string S
 public sealed record RegisterBranchResponse(Guid ServerId, Guid BranchId, Guid BusinessId, Guid MainServerId, string CertPem, string CaPem, JsonObject Snapshot);
 public sealed record HeartbeatRequest(string AppVersion, int SchemaVersion, DateTimeOffset Time, long OutboxLastSeq, long OutboxPending,
     DateTimeOffset? LastBackupOkAt, string? BackupStatus, string? LicenceId, long CrlNumber, long SuspendSeq, long ModulesSeq,
-    long ImeiInstructionSeq = 0, long BlockedSeq = 0, long CreditSeq = 0, long SupplierSeq = 0, DateTimeOffset? OldestPendingAt = null);
+    long ImeiInstructionSeq = 0, long BlockedSeq = 0, long CreditSeq = 0, long SupplierSeq = 0, DateTimeOffset? OldestPendingAt = null,
+    DateTimeOffset? CompleteBefore = null);
 public sealed record HeartbeatResponse(DateTimeOffset ServerTime, string? LicenceFile, JsonArray Control, long CrlNumber, string? CrlPem,
     List<CentralInstructionDto>? ImeiInstructions = null, List<BlockedDto>? Blocked = null, CreditPolicy? CreditPolicy = null,
     List<CreditSnapshot>? Credit = null, List<SupplierSnapshot>? Suppliers = null);
@@ -551,15 +552,19 @@ public sealed class BranchLinkService(KiteDb db, ServerContext server, KeyStore 
         catch (Exception e) when (e is not OperationCanceledException) { log.LogWarning("Pushing credit and suppliers to head office failed: {Error}", e.Message); }
         var (creditSeq, supplierSeq) = await creditLink.SeqsAsync(ct);
 
-        var state = await db.InTransactionAsync(AccessScope.System, ActorContext.System, t => t.QuerySingleOrDefaultAsync<(long LastSeq, long Pending, string? LicenceId, long Crl, long SuspendSeq, long ModulesSeq, DateTime? Oldest)>("""
+        // How complete head office is (Phase 13 "data as of"): everything recorded before this moment that head office has acknowledged.
+        var safe = await db.InTransactionAsync(AccessScope.System, ActorContext.System, SyncStore.SafePointAsync, ct);
+        var state = await db.InTransactionAsync(AccessScope.System, ActorContext.System, t => t.QuerySingleOrDefaultAsync<(long LastSeq, long Pending, string? LicenceId, long Crl, long SuspendSeq, long ModulesSeq, DateTime? Oldest, DateTime? OldestOccurred)>("""
             SELECT (SELECT coalesce(max(origin_seq), 0) FROM sync.outbox WHERE origin_server_id = @s),
                    (SELECT count(*) FROM sync.outbox WHERE origin_server_id = @s AND acked_at IS NULL),
                    (SELECT id FROM lic.licence WHERE is_current),
                    (SELECT coalesce(max(number), 0) FROM pki.crl),
                    coalesce((SELECT suspend_seq FROM lic.control_state), 0),
                    coalesce((SELECT modules_seq FROM lic.control_state), 0),
-                   (SELECT min(recorded_at) FROM sync.outbox WHERE origin_server_id = @s AND acked_at IS NULL)
+                   (SELECT min(recorded_at) FROM sync.outbox WHERE origin_server_id = @s AND acked_at IS NULL),
+                   (SELECT min(occurred_at) FROM sync.outbox WHERE origin_server_id = @s AND acked_at IS NULL)
             """, new { s = server.ServerId }), ct);
+        var completeBefore = state.OldestOccurred is { } oo && oo < safe ? oo : safe;
         var backup = await db.InTransactionAsync(AccessScope.System, ActorContext.System, t => t.QuerySingleOrDefaultAsync<(DateTime? At, string? Status)>(
             "SELECT max(finished_at) FILTER (WHERE status = 'succeeded'), (SELECT status FROM ops.backup_run WHERE kind IN ('logical','base') ORDER BY started_at DESC LIMIT 1) FROM ops.backup_run WHERE kind IN ('logical','base')"), ct);
         var schema = await AppInfo.SchemaVersionAsync(db, ct);
@@ -568,7 +573,8 @@ public sealed class BranchLinkService(KiteDb db, ServerContext server, KeyStore 
         var res = await http.PostAsJsonAsync(link.SyncUrl + "/sync/v1/heartbeat", new HeartbeatRequest(AppInfo.Version, schema, clock.UtcNow,
             state.LastSeq, state.Pending, backup.At is null ? null : new DateTimeOffset(DateTime.SpecifyKind(backup.At.Value, DateTimeKind.Utc)), backup.Status,
             state.LicenceId, state.Crl, state.SuspendSeq, state.ModulesSeq, imeiSeq, blockedSeq, creditSeq, supplierSeq,
-            state.Oldest is null ? null : new DateTimeOffset(DateTime.SpecifyKind(state.Oldest.Value, DateTimeKind.Utc))), ct);
+            state.Oldest is null ? null : new DateTimeOffset(DateTime.SpecifyKind(state.Oldest.Value, DateTimeKind.Utc)),
+            new DateTimeOffset(DateTime.SpecifyKind(completeBefore, DateTimeKind.Utc))), ct);
         if (res.StatusCode == HttpStatusCode.Forbidden)
         {
             var p = await res.Content.ReadFromJsonAsync<JsonObject>(ct);
@@ -645,6 +651,10 @@ public static class ServerEndpoints
                     ON CONFLICT (peer_server_id, direction) DO UPDATE SET peer_pending = @pending, peer_oldest_pending = @oldest,
                            peer_app_version = @app, peer_schema_version = @schema, updated_at = now()
                     """, new { id = who.ServerId, pending = req.OutboxPending, oldest = req.OldestPendingAt?.UtcDateTime, app = req.AppVersion, schema = req.SchemaVersion });
+                // Everything the branch recorded before CompleteBefore that it counts as acknowledged is here, if head office really holds what the
+                // branch counts as acknowledged (a head office restored from an older backup does not, until the branch sends again).
+                if (req.CompleteBefore is { } cb && await SyncStore.CursorAsync(t, who.ServerId, "in") >= req.OutboxLastSeq - req.OutboxPending)
+                    await SyncStore.CompleteUntilAsync(t, who.ServerId, cb);
                 return await t.QuerySingleOrDefaultAsync<(string? LicenceId, string? LicenceFile, long Crl, string? CrlPem)>("""
                     SELECT l.id, l.file_text, coalesce(c.number, 0), c.crl_pem
                       FROM (SELECT 1) one

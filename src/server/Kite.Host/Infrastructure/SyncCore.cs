@@ -17,8 +17,13 @@ public sealed record SyncEventDto(Guid EventId, string EventType, int SchemaVers
     Guid BusinessId, Guid? OriginBranchId, Guid OriginServerId, Guid? OriginDeviceId, Guid? ActorUserId, long OriginSeq,
     DateTimeOffset OccurredAt, DateTimeOffset RecordedAt, string Payload, string PayloadSha256, Guid[]? TargetBranches = null, Guid? RelayOriginServerId = null);
 
-/// <summary>Branch to head office (7.3). The batch id is the idempotency key; the signature is the sending server's.</summary>
-public sealed record SyncBatchDto(Guid BatchId, long FromSeq, long ToSeq, string Protocol, string AppVersion, int DbSchema, List<SyncEventDto> Events, string Signature);
+/// <summary>
+/// Branch to head office (7.3). The batch id is the idempotency key; the signature is the sending server's.
+/// CompleteBefore and Remaining (Phase 13) say how complete head office is once it holds the batch: every event the branch recorded
+/// before CompleteBefore is in it or was sent before, and Remaining events are still to come. Older servers leave them out.
+/// </summary>
+public sealed record SyncBatchDto(Guid BatchId, long FromSeq, long ToSeq, string Protocol, string AppVersion, int DbSchema, List<SyncEventDto> Events, string Signature,
+    DateTimeOffset? CompleteBefore = null, long? Remaining = null);
 public sealed record SyncBatchAck(long AckedSeq, string Result, long? Expected = null, string? Message = null);
 
 /// <summary>Head office to a branch (7.4): the events after a position, the position to ask from next, and how far head office has stored the branch's own events.</summary>
@@ -130,6 +135,40 @@ public static class SyncStore
         await SyncSecrets.LoadAsync(t);
         return rows.Take(take).Select(r => { var p = SyncSecrets.ForSending(r.Payload, secrets); return r.ToDto(p == r.Payload ? null : p); }).ToList();
     }
+
+    /// <summary>
+    /// The moment before which every event this server records is already committed: now, or the start of the oldest transaction still
+    /// open (an event carries its transaction's start time, so one committing later is never older than this). Read it before reading events.
+    /// </summary>
+    public static Task<DateTime> SafePointAsync(DbTx t) => t.ExecuteScalarAsync<DateTime>("""
+        SELECT least(clock_timestamp(), coalesce((SELECT min(xact_start) FROM pg_stat_activity
+                                                   WHERE datname = current_database() AND pid <> pg_backend_pid() AND xact_start IS NOT NULL), clock_timestamp()))
+        """);
+
+    /// <summary>
+    /// One batch of this server's own events from <paramref name="fromSeq"/>, with how complete head office will be once it holds them (Phase 13):
+    /// every event recorded before CompleteBefore is in the batch or was acknowledged before it, and Remaining are still to come.
+    /// </summary>
+    public static async Task<(List<SyncEventDto> Events, DateTimeOffset CompleteBefore, long Remaining)> OwnBatchAsync(DbTx t, long fromSeq, ISecretProtector secrets,
+        int maxEvents = SyncRules.BatchMaxEvents, long maxBytes = SyncRules.BatchMaxBytes)
+    {
+        var safe = await SafePointAsync(t);
+        var events = await OwnEventsAsync(t, fromSeq, secrets, maxEvents, maxBytes);
+        var last = events.Count > 0 ? events[^1].OriginSeq : fromSeq - 1;
+        var rest = await t.QuerySingleOrDefaultAsync<(long Count, DateTime? Oldest)>(
+            "SELECT count(*), min(occurred_at) FROM sync.outbox WHERE origin_server_id = @self AND origin_seq > @last", new { self = t.Server.ServerId, last });
+        return (events, Utc(rest.Oldest is { } o && o < safe ? o : safe), rest.Count);
+    }
+
+    /// <summary>
+    /// Head office holds every event a branch server recorded before <paramref name="before"/> (Phase 13 "data as of"). Only moves forward,
+    /// and never past head office's own clock.
+    /// </summary>
+    public static Task CompleteUntilAsync(DbTx t, Guid peer, DateTimeOffset before) =>
+        t.ExecuteAsync("""
+            UPDATE sync.peer_cursor SET complete_until = greatest(complete_until, least(@before::timestamptz, now()) - interval '1 microsecond')
+             WHERE peer_server_id = @peer AND direction = 'in'
+            """, new { peer, before = before.UtcDateTime });
 
     public static async Task<int> StoreAsync(DbTx t, IEnumerable<SyncEventDto> events, string via, Guid? batchId, ISecretProtector secrets)
     {
@@ -407,11 +446,13 @@ public sealed class SyncHub(KiteDb db, ServerContext server, PkiService pki, ISe
                     return new SyncBatchAck(acked, "gap", acked + 1, $"Head office expects event {acked + 1} next.");
                 case SyncRules.BatchVerdict.Duplicate:
                     await SyncStore.SetCursorAsync(t, who.ServerId, "in", acked, batch.AppVersion, batch.DbSchema, batch.Protocol);
+                    if (batch.CompleteBefore is { } cbd && acked >= batch.ToSeq) await SyncStore.CompleteUntilAsync(t, who.ServerId, cbd);
                     await SyncStore.LogAsync(t, batch.BatchId, who.ServerId, direction, batch.FromSeq, batch.ToSeq, events.Count, bytes, "duplicate", null, ms);
                     return new SyncBatchAck(acked, "duplicate");
             }
             await SyncStore.StoreAsync(t, events.Where(e => e.OriginSeq > acked), via, batch.BatchId, secrets);
             await SyncStore.SetCursorAsync(t, who.ServerId, "in", ack, batch.AppVersion, batch.DbSchema, batch.Protocol);
+            if (batch.CompleteBefore is { } cb && ack >= batch.ToSeq) await SyncStore.CompleteUntilAsync(t, who.ServerId, cb);
             await SyncStore.LogAsync(t, batch.BatchId, who.ServerId, direction, batch.FromSeq, batch.ToSeq, events.Count, bytes, "ok", null, ms);
             return new SyncBatchAck(ack, "ok");
         }, ct);
