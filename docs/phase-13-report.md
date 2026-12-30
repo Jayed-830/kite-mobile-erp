@@ -14,7 +14,7 @@ Phase 13 gives the owner one view of the whole business and the reports of maste
 6. **Permissions and audit.** A report needs `RPT.VIEW` and the permission to see its subject; it shows only the user's branches; exports need `RPT.EXPORT` and each one is recorded in the audit log.
 7. **Screens** in English and Arabic: the owner control panel on the dashboard, and Reports (catalogue by group, dates or "as at", branch, search, table with totals, drill-down into a branch, PDF, Excel, CSV and print).
 
-The exit gate passed locally and on GitHub Actions; see the CI section below.
+The exit gate passed on GitHub Actions. CI run `52737920614` on commit `26e2d67` has all thirty jobs green, including the new Phase 13 exit gate and the Phase 13 browser walk-through (`e2e/phase13.mjs`, 20 checks against three real servers, their PostgreSQL databases and Chrome).
 
 ## Exit gate (blueprint section 25, row 13)
 
@@ -32,7 +32,17 @@ The exit gate passed locally and on GitHub Actions; see the CI section below.
 
 **In the database** (`db/tests/21_phase13_reporting.sql`): the read models equal their sources after a refresh; a phone keeps the category of its condition when sold (a refurbished phone sold, returned and reclassified stays "refurbished"); sales applied from a branch server's batch (replica mode) are queued like local ones; a credit note counts against the day; a refresh of part of the queue leaves the rest for the next round; a damaged model is found and a rebuild repairs it; "data as of": live for a branch kept here, nothing for a branch server never heard from, the newest applied change for a branch server older than 0.13.0, head office's completeness time otherwise, held back to just before an event received but not yet applied or failed, and moving on once it is applied; a branch server lists only its own branch; the application cannot read the queue or change a read model, and sees only its branches' rows.
 
-**The exit-gate test** (`Phase13ExitGateTests`, CI job `phase13-exit-gate`, with `KITE_P13_SALES=30`): head office and three branch servers (Sohar, Nizwa, Sur), each on its own database with its own certificate. Each branch opens stock and two phones, sells cables and cases, sells a phone, takes a cable back and pays its rent; head office sells too; everything syncs. Then every one of the 24 reports is run at head office for all branches and for each branch, and at each branch server for its own branch; each branch's "data as of" is checked against the time of its last change; Sohar is cut off and sells three more times; the link is restored. Results are in the CI section.
+**The exit-gate test** (`Phase13ExitGateTests`, CI job `phase13-exit-gate`, with `KITE_P13_SALES=30`): head office and three branch servers (Sohar, Nizwa, Sur), each on its own database with its own certificate. Each branch opens stock and two phones, sells cables and cases, sells a phone, takes a cable back and pays its rent; head office sells too; everything syncs. Then every one of the 24 reports is run at head office for all branches and for each branch, and at each branch server for its own branch; each branch's "data as of" is checked against the time of its last change; Sohar is cut off and sells three more times; the link is restored.
+
+On CI: every report's consolidated totals equal the sum of its branches (consolidated net sales 1,339.998), and all 72 branch reports at head office equal the branch servers' own. "Data as of" at head office after syncing:
+
+| Branch | Data as of at head office | Its last change |
+|---|---|---|
+| B02 Sohar | 11:06:41.152 | 11:06:36.404 |
+| B03 Nizwa | 11:06:41.231 | 11:06:37.677 |
+| B04 Sur | 11:06:41.331 | 11:06:38.930 |
+
+Sohar cut off at 11:06:44.193: head office stayed at 11:06:41.152 with net sales 413.332 while Sohar had 441.904; after reconnecting head office had 441.904, as of 11:06:44.769. The read models matched their sources on all four servers; no problems (32 s in all, most of it starting four servers).
 
 **The single-server tests** (`Phase13Tests`, 4 tests): every report as JSON, PDF, Excel and CSV with totals equal to the sum of the branches; the figures against the documents; exports audited (with report, format, branch and rows); an unknown report, format or backwards period refused; an inventory controller sees the stock and purchase reports only and cannot export; a branch manager sees only their branch, and "not found" for another; a cashier has no reports; a switched-off module's reports are not offered; the owner panel's totals are the sum of its branches; the read-model check is clean before and after a rebuild.
 
@@ -76,7 +86,7 @@ The exit gate passed locally and on GitHub Actions; see the CI section below.
 | Server unit tests | 175 passed (13 for Phase 13: totals and ratios, cell wording in any culture, the workbook's parts, numbers, dates, totals and frozen heading, Arabic right to left, control characters and sheet names, cell references, CSV quoting and formula protection) |
 | Server integration tests | 92 passed (5 for Phase 13: the catalogue check, the three single-server tests and the exit gate) |
 | Web (Vitest) | 109 passed in 20 files; 5 for Phase 13 (owner panel adding up its branches with alerts and drill-down; a report for all branches and one with exports and printing; a branch manager's reports and the IMEI search; Arabic; cell wording) |
-| Browser walk-through | Phase 13: 20 checks passed |
+| Browser walk-through | Phase 13: 20 checks passed; the twelve earlier walk-throughs passed again on the new build |
 
 ## Problems found and fixed during Phase 13 testing
 
@@ -84,7 +94,8 @@ The exit gate passed locally and on GitHub Actions; see the CI section below.
 2. **"Data as of" overstated head office's figures.** The statements used the branch server's last contact, which said nothing about work still queued at the branch. Head office now uses what the branch server says it has sent, held back by anything not yet applied; and the branch's time is taken before it reads its events, back to the start of its oldest open transaction, so an event committed after the read is never left out (ADR 102).
 3. **Ledger lines without a branch would have vanished from the consolidated trial balance.** They now have their own column when there are any.
 4. **A margin of 19.15% showed as 19.1%** in the web app (floating point). Margins are rounded in whole numbers.
-5. Smaller fixes: a column name in the as-of function; the Phase 12 "every table has a sync rule" check now lists the report tables as kept on each server.
+5. **The walk-through's drill-down check ran before the branch's report had loaded** (seen on CI only): it now waits for the branch's report.
+6. Smaller fixes: a column name in the as-of function; the Phase 12 "every table has a sync rule" check now lists the report tables as kept on each server.
 
 ## Decisions and departures from the blueprint
 
