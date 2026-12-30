@@ -24,11 +24,18 @@ jobs:
           du -sh "$NUGET_PACKAGES"; ls "$NUGET_PACKAGES" | wc -l
           tar -C "$NUGET_PACKAGES" -czf "$RUNNER_TEMP/nuget-packages.tar.gz" .
           ls -la "$RUNNER_TEMP/nuget-packages.tar.gz"
+      - name: The .NET SDK named in global.json, for a development machine that cannot reach Microsoft's download site
+        run: |
+          curl -sSL https://dot.net/v1/dotnet-install.sh -o "$RUNNER_TEMP/dotnet-install.sh"
+          bash "$RUNNER_TEMP/dotnet-install.sh" --jsonfile global.json --install-dir "$RUNNER_TEMP/dotnet-sdk" --no-path
+          "$RUNNER_TEMP/dotnet-sdk/dotnet" --list-sdks
+          tar -C "$RUNNER_TEMP/dotnet-sdk" -czf "$RUNNER_TEMP/dotnet-sdk-linux-x64.tar.gz" .
+          ls -la "$RUNNER_TEMP/dotnet-sdk-linux-x64.tar.gz"
       - name: Replace the draft release asset
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete dev-package-cache --yes --cleanup-tag 2>/dev/null || true
-          gh release create dev-package-cache "$RUNNER_TEMP/nuget-packages.tar.gz" --draft --prerelease \
+          gh release create dev-package-cache "$RUNNER_TEMP/nuget-packages.tar.gz" "$RUNNER_TEMP/dotnet-sdk-linux-x64.tar.gz" --draft --prerelease \
             --title "Development package cache (draft, not a release)" \
             --notes "NuGet packages for offline restore on a development machine. Not a product release; deleted when no longer needed."
