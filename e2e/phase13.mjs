@@ -204,8 +204,8 @@ try {
   const audited = await api(URLS.main, 'GET', '/api/v1/audit?limit=20', undefined, ho);
   check(audited.filter((a) => a.action === 'report.exported').length >= 2, 'both exports are in the audit log');
   await office.getByRole('button', { name: /^B02 Sohar/ }).click();
-  await office.locator('.asof .chip').first().waitFor();
-  check((await office.locator('.asof .chip').count()) === 1, 'drilling into a branch shows that branch only');
+  await until('drilling into a branch shows that branch only', async () =>
+    (await office.locator('.asof .chip').count()) === 1 && (await office.locator('.asof .chip', { hasText: 'B02' }).count()) === 1, 20000);
   await shot(office, 'drill-down-sohar');
 
   step('4. Nizwa\'s server stops; Sohar sells on; head office keeps Nizwa at its earlier time until it is back');
