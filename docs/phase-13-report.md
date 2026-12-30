@@ -86,7 +86,7 @@ Sohar cut off at 11:06:44.193: head office stayed at 11:06:41.152 with net sales
 | Server unit tests | 175 passed (13 for Phase 13: totals and ratios, cell wording in any culture, the workbook's parts, numbers, dates, totals and frozen heading, Arabic right to left, control characters and sheet names, cell references, CSV quoting and formula protection) |
 | Server integration tests | 92 passed (5 for Phase 13: the catalogue check, the three single-server tests and the exit gate) |
 | Web (Vitest) | 109 passed in 20 files; 5 for Phase 13 (owner panel adding up its branches with alerts and drill-down; a report for all branches and one with exports and printing; a branch manager's reports and the IMEI search; Arabic; cell wording) |
-| Browser walk-through | Phase 13: 20 checks passed; the twelve earlier walk-throughs passed again on the new build |
+| Browser walk-through | Phase 13: 20 checks passed; the eleven earlier walk-throughs passed again on the new build |
 
 ## Problems found and fixed during Phase 13 testing
 
