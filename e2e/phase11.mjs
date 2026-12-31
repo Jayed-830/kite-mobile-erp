@@ -292,7 +292,7 @@ try {
   const first = Math.floor((month - 1) / 3) * 3 + 1;
   await office.goto(BASE + '/app/accounting?tab=periods');
   for (const m of [first, first + 1, first + 2]) {
-    await office.getByLabel(`All branches, period ${m}`).selectOption('soft_closed');
+    await office.getByLabel(`All branches, period ${m}`, { exact: true }).selectOption('soft_closed');
     d = dialog(office, new RegExp(`^Period ${m} · All branches`));
     await d.getByLabel('Reason').fill('Quarter end');
     await d.getByRole('button', { name: 'Confirm' }).click();

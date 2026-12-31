@@ -657,3 +657,9 @@ Each record states the decision, why, and what it costs. Records 1 to 7 implemen
 **Decision.** The weekly check now records which backup it restored (`ops.backup_run.source_run_id`), which the outbox archiving waits for; until now it was only in the check's notes, so acknowledged events were never archived. Archiving never takes the newest event, because the numbering goes on from it (a quiet server could otherwise archive every event and start again at 1).
 **Why.** Found while making the restore work; both would have bitten later (an outbox that grows for ever, and a numbering restart that head office would refuse).
 **Cost.** None.
+
+## ADR 110: WhatsApp gateway events take their numbers in commit order
+
+**Decision.** `notif.gateway_event.seq` is given by a trigger under a transaction lock from a sequence (V0024), as `sync.outbox` does (ADR 4), instead of by an identity column.
+**Why.** Relays read the gateway's events "after the last number applied". An identity number is handed out at insert, not at commit, so when a delivery status and a customer's tap were written at the same time the later number could be read first and the earlier one, committed a moment after, was never read: a customer's Approve tap or a delivery status was lost. It showed as a rare failure of the Phase 8 exit gate (CI, November 2026 and again on 31 December 2026). `GatewayEventOrderTests` fails without V0024 and passes with it.
+**Cost.** Transactions that write gateway events wait for each other from that insert to their commit (a few per message; WhatsApp volumes are small). A rolled-back event leaves a gap, which readers skip.

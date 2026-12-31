@@ -144,7 +144,8 @@ describe('accounting (Phase 11)', () => {
     const b1 = await ho(api);
     const general = (await api.chart()).find((a) => a.code === '6900')!;
     const taxes = await api.taxCodes();
-    const year = new Date().getFullYear();
+    // The business's year (Asia/Muscat), as the server and the mock count it: on 31 December after 20:00 UTC it is already next year.
+    const year = Number(new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Muscat' }).format(new Date()).slice(0, 4));
     await api.recordExpense({ id: crypto.randomUUID(), branchId: b1, accountId: general.id, description: 'Cleaning', netAmount: 40, taxCodeId: taxes[0]!.id, paidBy: 'cash', expenseDate: `${year}-02-10` });
     const v = await api.prepareVatReturn(`${year}-01-01`, `${year}-03-31`);
     render(<App api={api} initialPath={`/app/accounting/vat/${v.vatReturn.id}`} lang="en" />);

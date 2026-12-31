@@ -174,9 +174,12 @@ public sealed class KiteServerFixture : IAsyncLifetime
 
     public Task<string> OwnerTokenAsync() => TokenAsync(OwnerUsername, OwnerPassword);
 
+    /// <summary>The test database, as the PostgreSQL superuser.</summary>
+    public string DbCs => new NpgsqlConnectionStringBuilder(_superCs) { Database = _dbName }.ConnectionString;
+
     public async Task<T> QueryDbAsync<T>(string sql)
     {
-        var cs = new NpgsqlConnectionStringBuilder(_superCs) { Database = _dbName }.ConnectionString;
+        var cs = DbCs;
         await using var conn = new NpgsqlConnection(cs);
         await conn.OpenAsync();
         await using var cmd = new NpgsqlCommand(sql, conn);

@@ -70,7 +70,8 @@ public sealed class Phase8ExitGateTests(KiteServerFixture fx, ITestOutputHelper 
             SELECT concat('estimate ', (SELECT status FROM repair.estimate WHERE id = '{est}'),
                           '; outbound ', (SELECT string_agg(o.status, ',') FROM notif.outbound_message o WHERE o.source_doc_id = '{est}'),
                           '; gateway ', (SELECT string_agg(g.status || ' ' || coalesce(g.wamid, '-'), ',') FROM notif.gateway_message g JOIN notif.outbound_message o ON o.id = g.id WHERE o.source_doc_id = '{est}'),
-                          '; events ', (SELECT count(*) FROM notif.gateway_event), ' applied to ', (SELECT events_seq FROM notif.relay_state),
+                          '; reply ', coalesce((SELECT string_agg(i.kind || ' ' || coalesce(i.handled, '-'), ',') FROM notif.inbound_message i JOIN notif.outbound_message o ON o.id = i.reply_to_id WHERE o.source_doc_id = '{est}'), 'none'),
+                          '; events up to ', (SELECT max(seq) FROM notif.gateway_event), ' applied to ', (SELECT events_seq FROM notif.relay_state),
                           '; relay error ', coalesce((SELECT last_error FROM notif.relay_state), 'none'))
             """);
 

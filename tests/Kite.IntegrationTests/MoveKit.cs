@@ -65,7 +65,16 @@ public static class MoveKit
     {
         await using var c = new NpgsqlConnection(superCs);
         await c.OpenAsync();
-        await using var cmd = new NpgsqlCommand($"ALTER ROLE kite_backup PASSWORD '{BackupPassword}'", c);
+        // On a fresh PostgreSQL the role comes with the first server's bootstrap, which runs later: make it here (as the bootstrap
+        // does; the bootstrap then adds its rights) so the daily backups can sign in with this password.
+        await using var cmd = new NpgsqlCommand($"""
+            DO $$ BEGIN
+              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'kite_backup') THEN
+                CREATE ROLE kite_backup LOGIN NOSUPERUSER NOCREATEROLE;
+              END IF;
+            END $$;
+            ALTER ROLE kite_backup PASSWORD '{BackupPassword}';
+            """, c);
         await cmd.ExecuteNonQueryAsync();
     }
 
