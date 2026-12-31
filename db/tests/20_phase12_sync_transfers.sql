@@ -331,7 +331,7 @@ SELECT kt.assert(NOT EXISTS (
        'device.imei_conflict_side','device.imei_registry','device.reservation','device.transition','iam.approval','iam.permission','iam.session',
        'inv.reservation','lic.command','lic.control_state','lic.licence','lic.message','lic.web_state','notif.gateway_event','notif.gateway_message',
        'notif.inbound_message','notif.outbound_message','notif.relay_state','notif.settings','notif.suppression','notif.test_chat','notif.webhook_seen',
-       'ops.backup_run','pki.authority','pki.certificate','pki.crl','purch.supplier','purch.supplier_entry_ack','purch.supplier_ledger','purch.supplier_push',
+       'ops.backup_run','ops.relocation','pki.authority','pki.certificate','pki.crl','purch.supplier','purch.supplier_entry_ack','purch.supplier_ledger','purch.supplier_push',
        'repair.photo','repair.transition','sales.parked_cart','sales.printer','tax.vat_return',
        'rpt.queue','rpt.sales_day','rpt.sales_docs_day','rpt.ledger_day'])),
   'every table has a sync rule or is listed as kept where it is');

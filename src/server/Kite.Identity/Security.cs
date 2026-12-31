@@ -108,6 +108,19 @@ public sealed class AesGcmSecretProtector : ISecretProtector
 }
 
 /// <summary>
+/// The server's secret protector, whose key can be swapped while the server runs: restoring a backup on a new PC (0.13.1)
+/// brings the old PC's secrets key, which every protected column in the restored data was written with.
+/// </summary>
+public sealed class ReloadableSecretProtector(byte[] key) : ISecretProtector
+{
+    private volatile AesGcmSecretProtector _inner = new(key);
+
+    public void Reload(byte[] key) => _inner = new AesGcmSecretProtector(key);
+    public byte[] Protect(ReadOnlySpan<byte> plaintext) => _inner.Protect(plaintext);
+    public byte[] Unprotect(ReadOnlySpan<byte> protectedData) => _inner.Unprotect(protectedData);
+}
+
+/// <summary>
 /// Loads or creates the 32-byte data-protection key in the server's data folder. On Windows the
 /// Phase 3 installer wraps this key with DPAPI; here the file is created with owner-only access.
 /// </summary>

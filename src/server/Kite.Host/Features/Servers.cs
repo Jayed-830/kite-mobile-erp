@@ -277,12 +277,15 @@ public sealed class PkiService(KiteDb db, ServerContext server, KeyStore keys, K
         if (!BusinessCa.Chains(cert, Authority, clock.UtcNow, BusinessCa.ClientAuthOid, out var why))
             throw new KiteException(ErrorCodes.CertificateRejected, "The certificate is not accepted: " + why, 401);
         var row = await db.InTransactionAsync(AccessScope.System, ActorContext.System,
-            t => t.QuerySingleOrDefaultAsync<(Guid ServerId, Guid BranchId, DateTime? RevokedAt, string ServerStatus, string BranchStatus)>("""
-                SELECT c.server_id, c.branch_id, c.revoked_at, s.status, b.status
+            t => t.QuerySingleOrDefaultAsync<(Guid ServerId, Guid BranchId, DateTime? RevokedAt, string? RevokedReason, string ServerStatus, string BranchStatus)>("""
+                SELECT c.server_id, c.branch_id, c.revoked_at, c.revoked_reason, s.status, b.status
                   FROM pki.certificate c JOIN core.server s ON s.id = c.server_id JOIN core.branch b ON b.id = c.branch_id
                  WHERE c.fingerprint_sha256 = @fp AND c.kind = 'branch_server'
                 """, new { fp = BusinessCa.Fingerprint(cert) }), ct);
         if (row.ServerId == Guid.Empty) throw new KiteException(ErrorCodes.CertificateRejected, "This certificate is not on record at head office.", 401);
+        // 0.13.1: the branch server was restored from its backup on another PC, which now holds its certificate: this one stops.
+        if (row.RevokedReason == "moved" && row.ServerStatus == "active")
+            throw new KiteException(ErrorCodes.BranchServerMoved, "This branch server was moved to another PC (a backup of it was restored there). This PC no longer works for the branch.", 403);
         if (row.RevokedAt is not null || row.ServerStatus != "active" || row.BranchStatus != "active")
             throw new KiteException(ErrorCodes.ServerRevoked, "This branch server's certificate was revoked by head office.", 403);
         return new BranchIdentity(row.ServerId, row.BranchId);
@@ -473,7 +476,12 @@ public sealed class BranchLinkService(KiteDb db, ServerContext server, KeyStore 
             var delay = TimeSpan.FromSeconds(Math.Max(5, opts.Sync.HeartbeatSeconds));
             try
             {
-                if (server.IsConfigured && server.Role == "branch" && !Revoked) await HeartbeatOnceAsync(stop);
+                if (server.IsWorking && server.Role == "branch" && !Revoked)
+                {
+                    // A branch server restored on this PC reaches head office for its new certificate and its own events first (0.13.1).
+                    if (server.MoveUnfinished) await services.GetRequiredService<RelocationService>().TryFinishBranchMoveAsync(stop);
+                    else await HeartbeatOnceAsync(stop);
+                }
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
             catch (Exception e)
@@ -575,10 +583,24 @@ public sealed class BranchLinkService(KiteDb db, ServerContext server, KeyStore 
             state.LicenceId, state.Crl, state.SuspendSeq, state.ModulesSeq, imeiSeq, blockedSeq, creditSeq, supplierSeq,
             state.Oldest is null ? null : new DateTimeOffset(DateTime.SpecifyKind(state.Oldest.Value, DateTimeKind.Utc)),
             new DateTimeOffset(DateTime.SpecifyKind(completeBefore, DateTimeKind.Utc))), ct);
-        if (res.StatusCode == HttpStatusCode.Forbidden)
+        if (res.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Gone)
         {
             var p = await res.Content.ReadFromJsonAsync<JsonObject>(ct);
-            if (p?["code"]?.GetValue<string>() == ErrorCodes.ServerRevoked)
+            var code = p?["code"]?.GetValue<string>();
+            if (code == ErrorCodes.BranchServerMoved)
+            {
+                // This branch server was restored on another PC, which head office now knows it by (0.13.1).
+                LastError = p?["detail"]?.GetValue<string>() ?? "This branch server was moved to another PC.";
+                await services.GetRequiredService<RelocationService>().RetireAsync("head_office", LastError, ct);
+                return;
+            }
+            if (code == ErrorCodes.ServerMoved)
+            {
+                // The head office PC at this address was replaced by another one: the branch server needs head office's new address.
+                LastError = "Head office was moved to another PC. Enter its new address under Servers (Head office address).";
+                return;
+            }
+            if (code == ErrorCodes.ServerRevoked)
             {
                 Revoked = true;
                 LastError = "This server's certificate was revoked by head office.";
@@ -893,11 +915,13 @@ public static class Reauth
 /// </summary>
 public static class Phase3Startup
 {
-    public static async Task RunAsync(WebApplication app)
+    public static Task RunAsync(WebApplication app) => RunAsync(app.Services, app.Logger);
+
+    public static async Task RunAsync(IServiceProvider services, ILogger logger)
     {
-        var server = app.Services.GetRequiredService<ServerContext>();
+        var server = services.GetRequiredService<ServerContext>();
         if (!server.IsConfigured) return;
-        var db = app.Services.GetRequiredService<KiteDb>();
+        var db = services.GetRequiredService<KiteDb>();
         await db.InTransactionAsync(AccessScope.System, ActorContext.System, async t =>
         {
             if (server.InstallationId is null)
@@ -905,9 +929,9 @@ public static class Phase3Startup
             await t.ExecuteAsync("INSERT INTO lic.control_state (checkin_key) VALUES (@k) ON CONFLICT (id) DO NOTHING", new { k = BranchLinkService.NewCheckinKey() });
         });
         await server.LoadAsync(db.DataSource);
-        if (!server.IsHeadOffice) return;
-        try { await app.Services.GetRequiredService<PkiService>().EnsureAsync(CancellationToken.None); }
-        catch (Exception e) { app.Logger.LogError(e, "The business certificate authority could not be loaded; branch registration is unavailable until this is fixed."); }
+        if (!server.IsHeadOffice || server.IsRetired) return;
+        try { await services.GetRequiredService<PkiService>().EnsureAsync(CancellationToken.None); }
+        catch (Exception e) { logger.LogError(e, "The business certificate authority could not be loaded; branch registration is unavailable until this is fixed."); }
     }
 }
 

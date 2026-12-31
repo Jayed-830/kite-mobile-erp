@@ -200,7 +200,7 @@ public sealed class PartsWorker(KiteDb db, ServerContext server, KiteOptions opt
         {
             try
             {
-                if (server.IsConfigured) await RepairParts.FillAsync(db, stoppingToken);
+                if (server.IsWorking && !server.MoveUnfinished) await RepairParts.FillAsync(db, stoppingToken);
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {

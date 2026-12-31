@@ -41,7 +41,13 @@ public static class SetupEndpoints
     public static void Map(WebApplication app)
     {
         app.MapGet("/api/v1/setup/status", (ServerContext server) =>
-            Results.Ok(new { configured = server.IsConfigured, role = server.IsConfigured ? server.Role : null }))
+            Results.Ok(new
+            {
+                configured = server.IsConfigured, role = server.IsConfigured ? server.Role : null,
+                // 0.13.1: KITE was moved from this PC to another one (its backup restored there); a restore is running here.
+                moved = server.IsRetired ? new { at = server.RetiredAt, reason = server.RetiredReason } : null,
+                restoring = server.Restoring,
+            }))
             .AllowEveryone();
 
         app.MapPost("/api/v1/setup", async (SetupRequest req, HttpContext http, KiteDb db, ServerContext server,

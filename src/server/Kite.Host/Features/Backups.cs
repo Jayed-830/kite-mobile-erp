@@ -46,7 +46,7 @@ public sealed class BackupService(KiteDb db, ServerContext server, KeyStore keys
                 (string Kind, Guid? UserId)? manual = null;
                 try { manual = await _requests.Reader.ReadAsync(tick.Token); }
                 catch (OperationCanceledException) when (!stop.IsCancellationRequested) { }
-                if (!opts.Backup.Enabled || !server.IsConfigured || !Configured) continue;
+                if (!opts.Backup.Enabled || !server.IsWorking || !Configured) continue;
                 if (manual is { } m) await RunAsync(m.Kind, "manual", m.UserId, stop);
                 else foreach (var kind in await DueAsync(stop)) await RunAsync(kind, "schedule", null, stop);
             }
@@ -84,6 +84,7 @@ public sealed class BackupService(KiteDb db, ServerContext server, KeyStore keys
     {
         if (kind is not ("logical" or "base" or "verify")) throw new KiteException(ErrorCodes.Validation, "Kind must be logical, base or verify.", 400, "kind");
         if (!Configured) throw new KiteException(ErrorCodes.BackupNotConfigured, "Backups are not configured: ConnectionStrings:Backup (the kite_backup login) is missing.", 409);
+        if (server.IsRetired) throw new KiteException(ErrorCodes.ServerMoved, "This KITE was moved to another PC; backups are made there.", 410);
         if (_running is not null) throw new KiteException(ErrorCodes.BackupBusy, $"A {_running} backup is running. Try again when it has finished.", 409);
         _running = kind;
         var id = Ids.New();
@@ -130,7 +131,10 @@ public sealed class BackupService(KiteDb db, ServerContext server, KeyStore keys
                 """, new { id, status, now = clock.UtcNow, file, size, sha, checks = checks is null ? null : JsonSerializer.Serialize(checks.Values),
                            error = error is null ? null : error[..Math.Min(error.Length, 2000)] });
             if (source is not null)
-                await t.ExecuteAsync("UPDATE ops.backup_run SET checks = coalesce(checks, '{}'::jsonb) || jsonb_build_object('source_run', @source::text) WHERE id = @id", new { id, source });
+                await t.ExecuteAsync("""
+                    UPDATE ops.backup_run SET source_run_id = @source, checks = coalesce(checks, '{}'::jsonb) || jsonb_build_object('source_run', @source::text)
+                     WHERE id = @id
+                    """, new { id, source });
             if (status == "failed")
                 await t.AuditAsync(new AuditEntry("backup.failed", "backup_run", id, After: Json.Obj(new { error })));
         }, ct);
@@ -150,7 +154,7 @@ public sealed class BackupService(KiteDb db, ServerContext server, KeyStore keys
         {
             await ToolAsync("pg_dump", ["-h", cs.Host!, "-p", cs.Port.ToString(CultureInfo.InvariantCulture), "-U", cs.Username!, "-d", cs.Database!,
                 "-Fc", "-Z", "6", "--no-password", "-f", dump], cs.Password, TimeSpan.FromHours(2), ct);
-            return await EncryptIntoAsync(dump, "logical", started, ct);
+            return await EncryptIntoAsync(dump, "logical", "database.dump", started, ct);
         }
         finally { TryDelete(dump); }
     }
@@ -166,27 +170,39 @@ public sealed class BackupService(KiteDb db, ServerContext server, KeyStore keys
                 "-D", dir, "-Fp", "-X", "stream", "-c", "fast", "--manifest-checksums=SHA256"], cs.Password, TimeSpan.FromHours(4), ct);
             await ToolAsync("pg_verifybackup", ["--quiet", dir], null, TimeSpan.FromHours(1), ct);
             await TarFile.CreateFromDirectoryAsync(dir, tar, includeBaseDirectory: false, ct);
-            return await EncryptIntoAsync(tar, "base", started, ct);
+            return await EncryptIntoAsync(tar, "base", "base.tar", started, ct);
         }
         finally { TryDelete(tar); TryDeleteDir(dir); }
     }
 
-    private async Task<RunResult> EncryptIntoAsync(string plainFile, string kind, DateTimeOffset started, CancellationToken ct)
+    /// <summary>
+    /// Format 2 (0.13.1): the database part with a manifest and every key in the data folder, all encrypted with the backup key,
+    /// so restoring it on another PC moves the whole server (blueprint 19.5).
+    /// </summary>
+    private async Task<RunResult> EncryptIntoAsync(string plainFile, string kind, string entry, DateTimeOffset started, CancellationToken ct)
     {
         var outDir = Path.Combine(Folder, kind);
         Directory.CreateDirectory(outDir);
         var name = $"{Prefix}-{kind}-{Stamp(started)}.kbak";
         var target = Path.Combine(outDir, name);
         var tmp = target + ".part";
-        await using (var input = File.OpenRead(plainFile))
+        var manifest = await ManifestAsync(kind, entry, started, ct);
         await using (var output = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16, FileOptions.Asynchronous))
         {
-            await BackupCrypto.EncryptAsync(input, output, BackupKey, ct);
+            await BackupBundle.WriteEncryptedAsync(output, BackupKey, manifest, keys.ExportAll(), plainFile, ct);
             await output.FlushAsync(ct);
         }
         File.Move(tmp, target, overwrite: false);
         var (size, sha) = await HashAsync(target, ct);
         return new RunResult(Path.Combine(kind, name), size, sha, null, null);
+    }
+
+    private async Task<BackupManifest> ManifestAsync(string kind, string entry, DateTimeOffset started, CancellationToken ct)
+    {
+        var names = await db.InTransactionAsync(AccessScope.System, ActorContext.System, t => t.QuerySingleOrDefaultAsync<(string? Business, string? Server)>(
+            "SELECT (SELECT legal_name_en FROM core.business LIMIT 1), (SELECT name FROM core.server WHERE is_self)"), ct);
+        return new BackupManifest(BackupBundle.Format, kind, started, server.ServerId, server.BusinessId, server.BranchId, server.Role, server.InstallationId,
+            names.Business, names.Server, Environment.MachineName, AppInfo.Version, await AppInfo.SchemaVersionAsync(db, ct), entry);
     }
 
     private static async Task<(long Size, string Sha)> HashAsync(string path, CancellationToken ct)
@@ -208,23 +224,28 @@ public sealed class BackupService(KiteDb db, ServerContext server, KeyStore keys
         if (sha != src.Sha256) throw new KiteException(ErrorCodes.BackupFailed, $"The backup file {src.File} changed since it was made (SHA-256 differs).", 409);
 
         var cs = Cs();
-        var dump = Path.Combine(Work, "verify-" + Guid.NewGuid().ToString("N")[..8] + ".dump");
+        var work = Path.Combine(Work, "verify-" + Guid.NewGuid().ToString("N")[..8]);
         var scratch = "kite_verify_" + DateTime.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
         var checks = new Dictionary<string, object?> { ["source_file"] = src.File };
         try
         {
+            OpenedBackup opened;
             await using (var input = File.OpenRead(path))
-            await using (var output = File.Create(dump))
-                await BackupCrypto.DecryptAsync(input, output, BackupKey, ct);
+                opened = await BackupBundle.OpenEncryptedAsync(input, BackupKey, work, ct);
+            var dump = opened.DatabaseFile ?? throw new KiteException(ErrorCodes.BackupFailed, $"The backup file {src.File} holds no database dump.", 409);
+            checks["format"] = opened.Format;
+            checks["keys_included"] = opened.Keys.Count;
             await using (var conn = new NpgsqlConnection(cs.ConnectionString))
             {
                 await conn.OpenAsync(ct);
                 await using var create = new NpgsqlCommand($"CREATE DATABASE \"{scratch}\"", conn);
                 await create.ExecuteNonQueryAsync(ct);
             }
-            await ToolAsync("pg_restore", ["-h", cs.Host!, "-p", cs.Port.ToString(CultureInfo.InvariantCulture), "-U", cs.Username!, "--no-password",
-                "-d", scratch, "--no-owner", "--no-privileges", "--exit-on-error", dump], cs.Password, TimeSpan.FromHours(2), ct);
+            var restored = await DumpRestore.RestoreAsync(opts, new NpgsqlConnectionStringBuilder(cs.ConnectionString) { Database = scratch }.ConnectionString,
+                dump, work, singleTransaction: false, privileges: false, bootstrapped: false, ct);
             checks["restored"] = true;
+            checks["foreign_keys"] = restored.ForeignKeys;
+            checks["foreign_keys_unchecked"] = restored.LeftUnchecked;   // rows from other servers (sync) name things kept only there
 
             var scs = new NpgsqlConnectionStringBuilder(cs.ConnectionString) { Database = scratch, Pooling = false };
             await using (var conn = new NpgsqlConnection(scs.ConnectionString))
@@ -233,7 +254,10 @@ public sealed class BackupService(KiteDb db, ServerContext server, KeyStore keys
                 async Task<T> Q<T>(string sql) { await using var c = new NpgsqlCommand(sql, conn); return (T)(await c.ExecuteScalarAsync(ct))!; }
                 var unbalanced = await Q<long>("SELECT count(*) FROM (SELECT j.id FROM acct.journal j JOIN acct.journal_line l ON l.journal_id = j.id GROUP BY j.id HAVING sum(l.debit) <> sum(l.credit)) x");
                 // Gap-free from the oldest event kept: acknowledged events older than the retention are archived oldest first (Phase 12).
-                var outboxOk = await Q<bool>("SELECT count(*) = 0 OR max(origin_seq) - min(origin_seq) + 1 = count(*) FROM sync.outbox");
+                // From 0.13.1 a head office restored from a backup jumps its numbering on purpose; each jump is recorded.
+                var outboxOk = await Q<bool>("SELECT to_regprocedure('sync.outbox_holes()') IS NOT NULL")
+                    ? await Q<long>("SELECT sync.outbox_holes()") == 0
+                    : await Q<bool>("SELECT count(*) = 0 OR max(origin_seq) - min(origin_seq) + 1 = count(*) FROM sync.outbox");
                 var chainOk = await Q<bool>("SELECT ok FROM audit.verify_chain()");
                 var chainRows = await Q<long>("SELECT rows_checked FROM audit.verify_chain()");
                 checks["journals_balanced"] = unbalanced == 0;
@@ -251,7 +275,7 @@ public sealed class BackupService(KiteDb db, ServerContext server, KeyStore keys
         }
         finally
         {
-            TryDelete(dump);
+            TryDeleteDir(work);
             try
             {
                 NpgsqlConnection.ClearAllPools();
@@ -367,7 +391,18 @@ public sealed class BackupService(KiteDb db, ServerContext server, KeyStore keys
     private sealed record WalDto(string Mode, long Archived, DateTime? LastArchivedAt, long Failed, DateTime? LastFailedAt);
 
     // ------------------------------------------------------------------------------------------ tools
-    private async Task ToolAsync(string tool, string[] args, string? password, TimeSpan timeout, CancellationToken ct)
+    private Task ToolAsync(string tool, string[] args, string? password, TimeSpan timeout, CancellationToken ct) =>
+        PgTools.RunAsync(opts, tool, args, password, timeout, ct);
+
+    private static void TryDelete(string path) { try { if (File.Exists(path)) File.Delete(path); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+    private static void TryDeleteDir(string path) { try { if (Directory.Exists(path)) Directory.Delete(path, true); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+}
+
+/// <summary>The PostgreSQL tools (pg_dump, pg_restore, pg_basebackup), from Kite:Backup:PgBin when it is set.</summary>
+public static class PgTools
+{
+    /// <summary>Runs a tool and returns what it printed; a failure throws with the tool's own message.</summary>
+    public static async Task<string> RunAsync(KiteOptions opts, string tool, string[] args, string? password, TimeSpan timeout, CancellationToken ct)
     {
         var exe = string.IsNullOrWhiteSpace(opts.Backup.PgBin) ? tool : Path.Combine(opts.Backup.PgBin, OperatingSystem.IsWindows() ? tool + ".exe" : tool);
         var psi = new ProcessStartInfo(exe) { RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
@@ -385,12 +420,70 @@ public sealed class BackupService(KiteDb db, ServerContext server, KeyStore keys
         try { await p.WaitForExitAsync(cts.Token); }
         catch (OperationCanceledException) { try { p.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } throw new TimeoutException($"{tool} took longer than {timeout}."); }
         var err = (await stderr).Trim();
-        await stdout;
+        var output = await stdout;
         if (p.ExitCode != 0) throw new InvalidOperationException($"{tool} failed (exit {p.ExitCode}): {(err.Length > 800 ? err[..800] : err)}");
+        return output;
     }
+}
 
-    private static void TryDelete(string path) { try { if (File.Exists(path)) File.Delete(path); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
-    private static void TryDeleteDir(string path) { try { if (Directory.Exists(path)) Directory.Delete(path, true); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+/// <summary>
+/// Puts a backup's dump into a database (the weekly check's scratch database, or a new PC's own). Rows applied from other servers
+/// skip this server's foreign-key checks (sync, Phase 12: a branch server's sale names a till only that branch server has), so the
+/// dump's foreign keys are added after the data as NOT VALID, then checked one by one; those the data from other servers does not
+/// meet stay NOT VALID, exactly as unchecked as they were. Extensions come from the bootstrap (a superuser), not from the dump.
+/// </summary>
+public static partial class DumpRestore
+{
+    public sealed record Report(int ForeignKeys, int LeftUnchecked);
+
+    public static bool NeedsSuperuser(string tocLine) =>
+        tocLine.Contains(" EXTENSION - ", StringComparison.Ordinal) || tocLine.Contains(" COMMENT - EXTENSION ", StringComparison.Ordinal);
+
+    public static bool IsForeignKey(string tocLine) => tocLine.Contains(" FK CONSTRAINT ", StringComparison.Ordinal);
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"ALTER TABLE (?:ONLY )?(?<t>\S+)\s+ADD CONSTRAINT (?<n>\S+) (?<d>FOREIGN KEY [^;]+);")]
+    private static partial System.Text.RegularExpressions.Regex ForeignKeyStatement();
+
+    /// <summary>The foreign keys in pg_restore's script for the dump's FK CONSTRAINT entries: table, name, definition.</summary>
+    public static IReadOnlyList<(string Table, string Name, string Definition)> ForeignKeys(string script) =>
+        ForeignKeyStatement().Matches(script).Select(m => (m.Groups["t"].Value, m.Groups["n"].Value, m.Groups["d"].Value.Trim())).ToList();
+
+    /// <param name="bootstrapped">The database was made by KITE's bootstrap, which installed the extensions as a superuser: the dump's
+    /// extension entries are left out (the weekly check's scratch database installs them itself, as its owner).</param>
+    public static async Task<Report> RestoreAsync(KiteOptions opts, string connectionString, string dump, string work, bool singleTransaction, bool privileges,
+        bool bootstrapped, CancellationToken ct)
+    {
+        Directory.CreateDirectory(work);
+        var cs = new NpgsqlConnectionStringBuilder(connectionString);
+        var toc = await PgTools.RunAsync(opts, "pg_restore", ["-l", dump], null, TimeSpan.FromMinutes(10), ct);
+        var lines = toc.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+        var mainList = Path.Combine(work, "restore.list");
+        var fkList = Path.Combine(work, "restore-fk.list");
+        await File.WriteAllLinesAsync(mainList, lines.Where(l => !(bootstrapped && NeedsSuperuser(l)) && !IsForeignKey(l)), ct);
+        await File.WriteAllLinesAsync(fkList, lines.Where(IsForeignKey), ct);
+        var args = new List<string> { "-h", cs.Host!, "-p", cs.Port.ToString(CultureInfo.InvariantCulture), "-U", cs.Username!, "--no-password", "-d", cs.Database!,
+            "--no-owner", "--exit-on-error", "-L", mainList };
+        if (singleTransaction) args.Add("--single-transaction");
+        if (!privileges) args.Add("--no-privileges");
+        args.Add(dump);
+        await PgTools.RunAsync(opts, "pg_restore", [.. args], cs.Password, TimeSpan.FromHours(4), ct);
+        var fks = ForeignKeys(await PgTools.RunAsync(opts, "pg_restore", ["-f", "-", "-L", fkList, dump], null, TimeSpan.FromMinutes(10), ct));
+        var left = 0;
+        await using var conn = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
+        await conn.OpenAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        async Task Exec(string sql) { await using var c = new NpgsqlCommand(sql, conn, tx) { CommandTimeout = 3600 }; await c.ExecuteNonQueryAsync(ct); }
+        await Exec("SELECT pg_catalog.set_config('search_path', '', true)");
+        foreach (var (table, name, definition) in fks)
+        {
+            await Exec($"ALTER TABLE ONLY {table} ADD CONSTRAINT {name} {definition} NOT VALID");
+            await Exec("SAVEPOINT fk");
+            try { await Exec($"ALTER TABLE ONLY {table} VALIDATE CONSTRAINT {name}"); await Exec("RELEASE SAVEPOINT fk"); }
+            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation) { await Exec("ROLLBACK TO SAVEPOINT fk"); left++; }
+        }
+        await tx.CommitAsync(ct);
+        return new Report(fks.Count, left);
+    }
 }
 
 public static class BackupEndpoints
@@ -424,7 +517,9 @@ public static class BackupEndpoints
 
 /// <summary>
 /// Command line restore helper (runbook 19.5): <c>Kite.Host backup-decrypt --in file.kbak --out file.dump --recovery-key XXXX-...</c>.
-/// Works without a database or the server's data folder, so a backup can be opened on any PC.
+/// Works without a database or the server's data folder, so a backup can be opened on any PC. It writes the database part (the
+/// pg_dump file of a daily backup); the server's keys stay inside the backup, where only "Restore from a backup" on a new PC's
+/// setup screen takes them out (0.13.1).
 /// </summary>
 public static class BackupCli
 {
@@ -438,11 +533,20 @@ public static class BackupCli
             Console.Error.WriteLine("Usage: Kite.Host backup-decrypt --in <file.kbak> --out <file> --recovery-key <key>  (or KITE_RECOVERY_KEY)");
             return 2;
         }
+        var work = Path.Combine(Path.GetTempPath(), "kite-decrypt-" + Guid.NewGuid().ToString("N")[..8]);
         try
         {
-            await using var i = File.OpenRead(input);
-            await using var o = File.Create(output);
-            await BackupCrypto.DecryptAsync(i, o, BackupCrypto.ParseRecoveryKey(key));
+            OpenedBackup opened;
+            await using (var i = File.OpenRead(input))
+                opened = await BackupBundle.OpenEncryptedAsync(i, BackupCrypto.ParseRecoveryKey(key), work, CancellationToken.None);
+            if (opened.DatabaseFile is null)
+            {
+                Console.Error.WriteLine("This is a base backup (for a support restore to a point in time); it is not taken apart here. Use a daily backup (the logical folder).");
+                return 1;
+            }
+            File.Move(opened.DatabaseFile, output, overwrite: true);
+            if (opened.Manifest is { } m)
+                Console.WriteLine($"Backup of {m.BusinessName} ({m.Role}, server \"{m.ServerName}\" on {m.MachineName}), made {m.CreatedAt:yyyy-MM-dd HH:mm} UTC by KITE {m.AppVersion}; {opened.Keys.Count} keys stay inside the backup.");
             Console.WriteLine($"Decrypted {input} -> {output}");
             return 0;
         }
@@ -451,5 +555,6 @@ public static class BackupCli
             Console.Error.WriteLine("Could not decrypt: " + e.Message);
             return 1;
         }
+        finally { try { if (Directory.Exists(work)) Directory.Delete(work, true); } catch (IOException) { } }
     }
 }

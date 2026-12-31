@@ -139,7 +139,7 @@ public sealed class CreditWorker(KiteDb db, ServerContext server, ILogger<Credit
         {
             try
             {
-                if (server.IsConfigured) await RunOnceAsync(stop);
+                if (server.IsWorking && !server.MoveUnfinished) await RunOnceAsync(stop);
             }
             catch (Exception e) when (e is not OperationCanceledException) { log.LogWarning(e, "Credit housekeeping"); }
             try { await Task.Delay(TimeSpan.FromHours(1), stop); } catch (OperationCanceledException) { break; }

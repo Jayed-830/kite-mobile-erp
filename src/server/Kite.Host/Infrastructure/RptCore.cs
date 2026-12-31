@@ -719,7 +719,7 @@ public sealed class ReportRefresher(KiteDb db, ServerContext server, ILogger<Rep
         {
             try
             {
-                if (server.IsConfigured) await RptCore.RefreshAsync(db, stoppingToken);
+                if (server.IsWorking) await RptCore.RefreshAsync(db, stoppingToken);
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {

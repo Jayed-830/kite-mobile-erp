@@ -32,7 +32,9 @@ builder.Services.AddSingleton<IPasswordHasher>(new Argon2PasswordHasher(new Argo
 // plain key file is upgraded in place the first time it is loaded.
 var keyStore = new KeyStore(dataDir, KeyProtectors.ForThisMachine());
 builder.Services.AddSingleton(keyStore);
-builder.Services.AddSingleton<ISecretProtector>(new AesGcmSecretProtector(keyStore.LoadOrCreate("secrets.key", "secrets")));
+var secretProtector = new ReloadableSecretProtector(keyStore.LoadOrCreate("secrets.key", "secrets"));
+builder.Services.AddSingleton(secretProtector);
+builder.Services.AddSingleton<ISecretProtector>(secretProtector);
 builder.Services.AddSingleton(LicenceKeys.Create(kite.Licensing, builder.Environment.IsDevelopment()));
 builder.Services.AddSingleton<PkiService>();
 builder.Services.AddSingleton<LicenceService>();
@@ -43,6 +45,9 @@ builder.Services.AddSingleton<CentralClient>();
 builder.Services.AddSingleton<NextdabCheckinService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<NextdabCheckinService>());
 builder.Services.AddSingleton<BackupService>();
+// 0.13.1: moving KITE to a new PC by restoring a backup; the old PC is stopped.
+builder.Services.AddSingleton<RelocationService>();
+builder.Services.AddSingleton<RestoreService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<BackupService>());
 builder.Services.AddHttpClient("nextdab", c => c.Timeout = TimeSpan.FromSeconds(30));
 // Phase 8: the main server's internet address (Nextdab "web" command), the WhatsApp gateway and relay, repair reminders.
@@ -108,6 +113,7 @@ var app = builder.Build();
 app.UseKiteErrors();
 app.UseTunnelGuard(WebhookListener.Port);
 if (WebhookListener.Problem is { } webhookProblem) app.Logger.LogWarning("{Problem}", webhookProblem);
+app.UseMiddleware<RelocationGate>();
 app.UseMiddleware<SuspensionMiddleware>();
 app.UseDefaultFiles();
 app.UseStaticFiles();
@@ -150,6 +156,7 @@ SyncEndpoints.Map(app);
 TransferEndpoints.Map(app);
 ExpenseEndpoints.Map(app);
 ReportEndpoints.Map(app);
+RelocationEndpoints.Map(app);
 
 // The web app (built into wwwroot) handles every non-API route; unknown API routes are 404.
 app.MapFallback(async ctx =>

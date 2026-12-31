@@ -26,6 +26,18 @@ public sealed class ServerContext
     /// <summary>Main or combined: holds the business CA, talks to Nextdab, receives branch heartbeats.</summary>
     public bool IsHeadOffice => Role is "combined" or "main";
 
+    /// <summary>KITE was moved to another PC by restoring a backup there: this PC stops (0.13.1).</summary>
+    public DateTimeOffset? RetiredAt { get; private set; }
+    /// <summary>"nextdab" (a head office or single shop) or "head_office" (a branch server).</summary>
+    public string? RetiredReason { get; private set; }
+    public bool IsRetired => RetiredAt is not null;
+    /// <summary>A backup is being restored on this PC: background work waits.</summary>
+    public bool Restoring { get; set; }
+    /// <summary>A branch server restored from a backup that has not reached head office yet (new certificate, its own events back).</summary>
+    public bool MoveUnfinished { get; private set; }
+    /// <summary>Set up, not being restored and not moved away: background work runs.</summary>
+    public bool IsWorking => IsConfigured && !IsRetired && !Restoring;
+
     public void Set(Guid serverId, Guid businessId, Guid? branchId, string role, string? installationId = null)
     {
         ServerId = serverId; BusinessId = businessId; BranchId = branchId; Role = role; InstallationId = installationId;
@@ -35,15 +47,28 @@ public sealed class ServerContext
     public void Reset()
     {
         ServerId = null; BusinessId = null; BranchId = null; Role = "combined"; InstallationId = null;
+        RetiredAt = null; RetiredReason = null; MoveUnfinished = false;
     }
+
+    public void MarkRetired(DateTimeOffset at, string reason) { RetiredAt = at; RetiredReason = reason; }
+    public void MarkMoveUnfinished(bool unfinished) => MoveUnfinished = unfinished;
 
     public async Task LoadAsync(NpgsqlDataSource dataSource, CancellationToken ct = default)
     {
         await using var conn = await dataSource.OpenConnectionAsync(ct);
         var row = await conn.QuerySingleOrDefaultAsync<(Guid Id, Guid? BusinessId, Guid? BranchId, string Role, string? InstallationId)>(
             new CommandDefinition("SELECT id, business_id, branch_id, role, installation_id FROM core.server WHERE is_self", cancellationToken: ct));
-        if (row.Id != Guid.Empty && row.BusinessId is not null)
-            Set(row.Id, row.BusinessId.Value, row.BranchId, row.Role, row.InstallationId);
+        if (row.Id == Guid.Empty || row.BusinessId is null) { Reset(); return; }
+        Set(row.Id, row.BusinessId.Value, row.BranchId, row.Role, row.InstallationId);
+        RetiredAt = null; RetiredReason = null; MoveUnfinished = false;
+        try
+        {
+            var move = await conn.QuerySingleOrDefaultAsync<(DateTime? RetiredAt, string? RetiredReason, bool RekeyPending)>(new CommandDefinition(
+                "SELECT retired_at, retired_reason, rekey_pending FROM ops.relocation WHERE server_id = @id", new { id = row.Id }, cancellationToken: ct));
+            if (move.RetiredAt is { } at) { RetiredAt = new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)); RetiredReason = move.RetiredReason; }
+            MoveUnfinished = move.RekeyPending && RetiredAt is null;
+        }
+        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UndefinedTable) { /* a database from before 0.13.1, not migrated yet */ }
     }
 }
 

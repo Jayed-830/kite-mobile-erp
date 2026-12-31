@@ -4,6 +4,7 @@ import { useI18n } from '@kite/i18n';
 import { Button, useTheme } from '@kite/ui';
 import { useAuth } from './core';
 import { LicenceBanner } from './pages/Licence';
+import { MoveBanner } from './pages/Move';
 
 /** Back-office shell (blueprint 21.1): sidebar by module, top bar with language, theme and user. */
 export function Shell() {
@@ -88,6 +89,7 @@ export function Shell() {
         </header>
         <main className="content">
           <LicenceBanner />
+          <MoveBanner />
           <Outlet />
         </main>
       </div>

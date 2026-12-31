@@ -4,6 +4,7 @@ import { can, type BranchAdmin, type NewBranch, type RegistrationToken, type Ser
 import { useI18n } from '@kite/i18n';
 import { Alert, Badge, Button, Card, DataTable, Modal, PageHeader, SelectField, Spinner, TextField } from '@kite/ui';
 import { ErrorBox, formatDate, formatDateTime, useApi, useAuth } from '../core';
+import { MovePanel } from './Move';
 
 /** Saves text as a file in the browser (recovery copy). */
 function downloadText(name: string, text: string, type = 'application/x-pem-file') {
@@ -56,6 +57,7 @@ export function ServersPage() {
         {isHeadOffice && manageBranches && <Button variant="primary" onClick={() => { add.reset(); setAddForm({ code: '', nameEn: '', nameAr: '', addressEn: '', addressAr: '', phone: '' }); }}>{t('servers.addBranch')}</Button>}
       </PageHeader>
       <ErrorBox error={makeToken.error ?? cancelToken.error ?? setStatus.error} />
+      <MovePanel role={d.self.role} />
 
       <div className="grid-2">
         <Card>

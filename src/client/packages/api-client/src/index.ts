@@ -157,10 +157,30 @@ export interface BackupStatus {
   keyProtection: string; recoveryKeyShownAt: string | null; runs: BackupRun[];
 }
 export interface JoinRequest { mainUrl: string; setupCode: string; token: string; confirmedFingerprint: string; serverName?: string }
+/** 0.13.1: KITE moved from this PC to another one (its backup restored there), or a restore runs here. */
+export interface MovedAway { at: string; reason: 'nextdab' | 'head_office' }
+export interface SetupStatus { configured: boolean; role: string | null; moved?: MovedAway | null; restoring?: boolean }
+export interface RestoreResult {
+  role: string; businessName: string | null; serverName: string | null; branchCode: string | null; backupMadeAt: string; fromMachine: string; fromVersion: string;
+  keysRestored: number; licenceState: string; licensedUntil: string | null; oldPc: 'nextdab' | 'head_office'; headOfficeReached: boolean | null;
+  eventsRecovered: number | null; notes: string[];
+}
+export interface Relocation {
+  role: string; restoredAt: string | null; backupMadeAt: string | null; fromMachine: string | null; fromVersion: string | null; machine: string;
+  nextdab: { waiting: boolean; confirmedAt: string | null } | null;
+  branch: { unfinished: boolean; rekeyedAt: string | null; recoveredEvents: number | null; recoveredAt: string | null; error: string | null } | null;
+  numberingJump: { after: number; next: number } | null;
+}
 
 /** Everything the web app calls. The real client and the in-memory mock both implement it. */
 export interface KiteApi extends PosApi, DeviceApi, DeviceIdentityApi, TradeInApi, RepairApi, CreditApi, PurchasingApi, SyncApi, ReportsApi {
-  setupStatus(): Promise<{ configured: boolean; role: string | null }>;
+  setupStatus(): Promise<SetupStatus>;
+  /** The first screen of a new PC: restores a backup (.kbak) with the setup code and the printed recovery key. */
+  restoreBackup(file: Blob, setupCode: string, recoveryKey: string): Promise<RestoreResult>;
+  relocationStatus(): Promise<{ moved: MovedAway | null; restoring: boolean; unfinished: boolean }>;
+  relocation(): Promise<Relocation>;
+  finishMove(): Promise<{ finished: boolean; retired: boolean; error: string | null; recoveredEvents: number | null }>;
+  changeHeadOfficeAddress(mainUrl: string): Promise<{ mainUrl: string }>;
   setup(req: SetupRequest): Promise<{ businessId: string; branchId: string; ownerUserId: string }>;
   login(username: string, password: string): Promise<Tokens>;
   mfa(code: string): Promise<void>;
@@ -303,6 +323,21 @@ export function createHttpApi(baseUrl = ''): KiteApi {
 
   Object.assign(api, {
     setupStatus: () => get('/api/v1/setup/status'),
+    async restoreBackup(file: Blob, setupCode: string, recoveryKey: string) {
+      const r = await fetch(baseUrl + '/api/v1/setup/restore', {
+        method: 'POST', body: file, credentials: 'include',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/octet-stream', 'X-Kite-Setup-Code': setupCode, 'X-Kite-Recovery-Key': recoveryKey },
+      }).catch(() => { throw new ApiError({ title: 'Cannot reach the KITE server.', status: 0, code: 'NET-000' }); });
+      if (!r.ok) {
+        const p = (await r.json().catch(() => null)) as Problem | null;
+        throw new ApiError(p ?? { title: r.statusText || 'Request failed', status: r.status, code: `HTTP-${r.status}` });
+      }
+      return (await r.json()) as RestoreResult;
+    },
+    relocationStatus: () => get('/api/v1/relocation/status'),
+    relocation: () => get('/api/v1/relocation'),
+    finishMove: () => post('/api/v1/relocation/finish'),
+    changeHeadOfficeAddress: (mainUrl: string) => post('/api/v1/servers/head-office-address', { mainUrl }),
     setup: (req: SetupRequest) => post('/api/v1/setup', req),
     async login(username: string, password: string) {
       const t = await post<Tokens>('/api/v1/auth/login', { username, password });

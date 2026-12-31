@@ -615,6 +615,136 @@ jobs:
           name: phase13-report
           path: phase13-report.json
 
+  move-to-new-pc:
+    name: Move to a new PC (0.13.1) - a single shop, a branch server and head office restored on new PCs from real backups have everything, the licence too; the old PCs stop (Nextdab device key, head office certificate); a branch server takes back its newer events; head office numbers on above the old PC; refused and failed restores leave a fresh PC
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: pg_dump and pg_restore of PostgreSQL 17, the server's version (PGDG)
+        run: |
+          set -e
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          . /etc/os-release
+          for codename in "$VERSION_CODENAME" noble; do
+            echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $codename-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+            if sudo apt-get update -q 2>&1 | tee /tmp/apt.log && ! grep -qE "^(E|Err):.*pgdg" /tmp/apt.log; then break; fi
+          done
+          sudo apt-get install -y -q postgresql-client-17
+          /usr/lib/postgresql/17/bin/pg_dump --version
+          /usr/lib/postgresql/17/bin/pg_restore --version
+      - run: dotnet build Kite.slnx -c Release
+      - name: Restores on new PCs with real backups (single shop, branch server, head office with a branch server, refusals)
+        env:
+          KITE_TEST_PG: "Host=localhost;Port=5432;Username=postgres;Password=postgres"
+          KITE_TEST_PGBIN: /usr/lib/postgresql/17/bin
+        run: dotnet test tests/Kite.IntegrationTests -c Release --no-build --filter "FullyQualifiedName~MoveToNewPcTests|FullyQualifiedName~MoveUnitTests" --logger "console;verbosity=detailed"
+
+  e2e-move:
+    name: End-to-end move to a new PC (0.13.1) - a real backup of a shop restored from the new PC's first screen in the browser; the same password, authenticator, sales and licence there; Nextdab moves the installation; the old PC is refused, stops and says so (English and Arabic)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: pg_dump and pg_restore of PostgreSQL 17, the server's version (PGDG)
+        run: |
+          set -e
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          . /etc/os-release
+          for codename in "$VERSION_CODENAME" noble; do
+            echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $codename-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+            if sudo apt-get update -q 2>&1 | tee /tmp/apt.log && ! grep -qE "^(E|Err):.*pgdg" /tmp/apt.log; then break; fi
+          done
+          sudo apt-get install -y -q postgresql-client-17
+          /usr/lib/postgresql/17/bin/pg_dump --version
+          /usr/lib/postgresql/17/bin/pg_restore --version
+      - name: Create both databases and roles (the installer's job on each PC in production)
+        run: |
+          for db in kite_old kite_new; do
+            createdb $db
+            psql -v ON_ERROR_STOP=1 -d $db -f db/bootstrap/00_bootstrap.sql
+          done
+          psql -v ON_ERROR_STOP=1 -d kite_old -c "ALTER ROLE kite_migrator PASSWORD 'e2e-migrator'; ALTER ROLE kite_app PASSWORD 'e2e-app'; ALTER ROLE kite_backup PASSWORD 'e2e-backup';"
+      - name: Build the web app into the server, and the server
+        run: |
+          bash scripts/build-web.sh
+          dotnet build src/server/Kite.Host -c Release
+      - name: Start the Nextdab stub (checks its signing against the Nextdab Admin vectors first)
+        working-directory: e2e
+        run: |
+          npm ci
+          STUB_KEY_FILE="$RUNNER_TEMP/stub-key.txt" nohup node nextdab-stub.mjs > "$RUNNER_TEMP/stub.log" 2>&1 &
+          for i in $(seq 1 20); do [ -s "$RUNNER_TEMP/stub-key.txt" ] && break; sleep 1; done
+          cat "$RUNNER_TEMP/stub.log"
+          test -s "$RUNNER_TEMP/stub-key.txt"
+      - name: Browser walk-through (the script starts both PCs)
+        working-directory: e2e
+        env:
+          KITE_HOST_DIR: ${{ github.workspace }}/src/server/Kite.Host
+          WORK_DIR: ${{ runner.temp }}/e2e-move
+          STUB_KEY_FILE: ${{ runner.temp }}/stub-key.txt
+          PGBIN: /usr/lib/postgresql/17/bin
+          OLD_PG: Host=localhost;Port=5432;Database=kite_old
+          NEW_PG: Host=localhost;Port=5432;Database=kite_new
+          SHOTS_DIR: ${{ runner.temp }}/e2e-move-shots
+        run: node move.mjs
+      - name: Databases after the walk-through (the move on both PCs)
+        if: always()
+        run: |
+          for db in kite_old kite_new; do
+            echo "=== $db ==="
+            psql -d $db -c "SELECT restored_at, backup_made_at, from_machine, nextdab_new_key IS NOT NULL AS key_waiting, nextdab_moved_at, retired_at, retired_reason FROM ops.relocation;" || true
+            psql -d $db -c "SELECT action, occurred_at FROM audit.audit_log WHERE action LIKE 'server.%' ORDER BY seq;" || true
+            psql -d $db -c "SELECT kind, status, file_name, checks->>'keys_included' AS keys, error FROM ops.backup_run ORDER BY started_at;" || true
+          done
+      - name: Print screenshots for review
+        if: always()
+        run: |
+          for f in "$RUNNER_TEMP"/e2e-move-shots/*.jpg; do
+            [ -f "$f" ] || continue
+            echo "SHOT-BEGIN $(basename "$f")"; base64 -w 40000 "$f"; echo "SHOT-END"
+          done
+      - name: Server logs
+        if: always()
+        run: |
+          for f in old new; do echo "=== $f ==="; tail -n 150 "$RUNNER_TEMP/e2e-move/$f.log" || true; done
+          cat "$RUNNER_TEMP/stub.log" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-move-screenshots
+          path: ${{ runner.temp }}/e2e-move-shots/
+
   pocs-linux:
     name: Proofs of concept (QuestPDF Arabic, ESC/POS raster, SQLCipher)
     runs-on: ubuntu-latest

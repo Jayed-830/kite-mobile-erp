@@ -146,7 +146,7 @@ public sealed class TestChatProvider(KiteDb db) : IWhatsAppProvider
 /// </summary>
 public sealed class WhatsAppGateway(KiteDb db, ServerContext server, ISecretProtector secrets, KiteOptions opts, IHttpClientFactory http)
 {
-    public bool IsGateway => server.IsConfigured && server.Role != "branch";
+    public bool IsGateway => server.IsWorking && server.Role != "branch";
 
     public sealed class GatewaySettings
     {
@@ -460,7 +460,7 @@ public sealed class NotifRelay(KiteDb db, ServerContext server, BranchLinkServic
 {
     public async Task<(int Pushed, int Applied)> RunOnceAsync(CancellationToken ct)
     {
-        if (!server.IsConfigured) return (0, 0);
+        if (!server.IsWorking) return (0, 0);
         var self = server.ServerId!.Value;
         var pushed = 0;
         for (var round = 0; round < 10; round++)
@@ -658,7 +658,7 @@ public sealed class RepairHousekeeping(KiteDb db, ServerContext server)
 {
     public async Task<(int Reminded, int Purged)> RunOnceAsync(CancellationToken ct)
     {
-        if (!server.IsConfigured) return (0, 0);
+        if (!server.IsWorking) return (0, 0);
         return await db.InTransactionAsync(AccessScope.System, ActorContext.System, async t =>
         {
             var settings = await t.QuerySingleOrDefaultAsync<RepairSettings>("""

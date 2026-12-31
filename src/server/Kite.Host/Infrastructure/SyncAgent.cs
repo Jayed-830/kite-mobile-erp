@@ -38,7 +38,7 @@ public sealed class SyncAgent(KiteDb db, ServerContext server, BranchLinkService
             var delay = TimeSpan.FromSeconds(Math.Max(1, opts.Sync.PushIdleSeconds));
             try
             {
-                if (opts.Sync.Background && server.IsConfigured && server.Role == "branch" && !link.Revoked && !Behind)
+                if (opts.Sync.Background && server.IsWorking && !server.MoveUnfinished && server.Role == "branch" && !link.Revoked && !Behind)
                 {
                     var pushed = await PushOnceAsync(stop);
                     if (pushed > 0 || clock.UtcNow - lastPull >= TimeSpan.FromSeconds(Math.Max(1, opts.Sync.PullSeconds)))
@@ -235,7 +235,7 @@ public sealed class SyncApplier(KiteDb db, ServerContext server, SyncSignal sign
         {
             try { await signal.WaitAsync(TimeSpan.FromSeconds(2), stop); }
             catch (OperationCanceledException) { break; }
-            if (!opts.Sync.Background || !server.IsConfigured) continue;
+            if (!opts.Sync.Background || !server.IsWorking) continue;
             try
             {
                 await ApplyAllAsync(stop);

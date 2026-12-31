@@ -17,7 +17,8 @@ namespace Kite.Host.Infrastructure;
 /// kept only here, encrypted; cloudflared gets it in the TUNNEL_TOKEN environment variable. The tunnel's only route is this
 /// server's loopback webhook port, on which only the WhatsApp webhook answers. "web {off:true}" stops it.
 /// </summary>
-public sealed partial class WebAddressService(KiteDb db, ISecretProtector secrets, KiteOptions opts, IHttpClientFactory http, ILogger<WebAddressService> log)
+public sealed partial class WebAddressService(KiteDb db, ServerContext server, ISecretProtector secrets, KiteOptions opts, IHttpClientFactory http,
+    ILogger<WebAddressService> log)
     : BackgroundService
 {
     private readonly object _gate = new();
@@ -123,6 +124,9 @@ public sealed partial class WebAddressService(KiteDb db, ISecretProtector secret
             };
     }
 
+    /// <summary>Looks at the address again now (after a restore or a move).</summary>
+    public void Wake() => _wake.Release();
+
     public (string State, string? Error, DateTime? Since) Status
     {
         get { lock (_gate) return (_state, _error, _connectedSince); }
@@ -147,9 +151,16 @@ public sealed partial class WebAddressService(KiteDb db, ISecretProtector secret
         {
             try
             {
-                var w = await db.InTransactionAsync(AccessScope.System, ActorContext.System, LoadAsync, stoppingToken);
                 bool running;
                 lock (_gate) running = _proc is { HasExited: false };
+                // A PC that KITE moved away from (0.13.1) gives the internet address up to the new one; none is used while restoring.
+                if (server.IsRetired || server.Restoring)
+                {
+                    if (running) Stop("off");
+                    try { await _wake.WaitAsync(TimeSpan.FromSeconds(5), stoppingToken); } catch (OperationCanceledException) { }
+                    continue;
+                }
+                var w = await db.InTransactionAsync(AccessScope.System, ActorContext.System, LoadAsync, stoppingToken);
                 if (w is { Active: true, TokenEnc: not null } && WebhookListener.Port > 0 && !running)
                 {
                     await StartAsync(w, stoppingToken);

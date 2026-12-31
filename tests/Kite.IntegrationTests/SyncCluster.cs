@@ -104,7 +104,10 @@ public sealed class SyncNode : IAsyncDisposable
     public BranchLinkService Link => Services.GetRequiredService<BranchLinkService>();
     public Guid ServerId => Services.GetRequiredService<ServerContext>().ServerId!.Value;
 
-    public static async Task<SyncNode> StartAsync(string name, string superCs)
+    public string DataDir => _dataDir;
+    public string SuperCs => _superCs;
+
+    public static async Task<SyncNode> StartAsync(string name, string superCs, Action<SyncNode, IWebHostBuilder>? configure = null)
     {
         var n = new SyncNode(name, superCs);
         await using (var admin = new NpgsqlConnection(superCs))
@@ -137,6 +140,7 @@ public sealed class SyncNode : IAsyncDisposable
             b.UseSetting("Kite:WhatsApp:WebhookPort", "0");
             b.UseSetting("Kite:Repairs:PartsBackground", "false");
             b.ConfigureTestServices(s => s.AddSingleton<IHeadOfficeConnector>(n.Network));
+            configure?.Invoke(n, b);
         });
         _ = n.Factory.Server;
         return n;

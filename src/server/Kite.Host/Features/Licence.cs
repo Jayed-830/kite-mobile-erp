@@ -290,7 +290,7 @@ public sealed class LicenceService(KiteDb db, ServerContext server, LicenceKeys 
 /// no data about the shop's customers, and carries out the signed commands it gets back.
 /// </summary>
 public sealed class NextdabCheckinService(KiteDb db, ServerContext server, LicenceService licence, KiteOptions opts, IClock clock,
-    IHttpClientFactory httpFactory, WebAddressService web, ILogger<NextdabCheckinService> log) : BackgroundService
+    IHttpClientFactory httpFactory, WebAddressService web, RelocationService relocation, ILogger<NextdabCheckinService> log) : BackgroundService
 {
     private readonly SemaphoreSlim _now = new(0, 1);
 
@@ -303,7 +303,7 @@ public sealed class NextdabCheckinService(KiteDb db, ServerContext server, Licen
         {
             try { await _now.WaitAsync(wait, stop); }
             catch (OperationCanceledException) { break; }
-            if (!opts.Licensing.CheckinEnabled || !server.IsConfigured || !server.IsHeadOffice) { wait = TimeSpan.FromMinutes(1); continue; }
+            if (!opts.Licensing.CheckinEnabled || !server.IsWorking || !server.IsHeadOffice) { wait = TimeSpan.FromMinutes(1); continue; }
             try { wait = await CheckInOnceAsync(stop); }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
             catch (Exception e)
@@ -329,16 +329,39 @@ public sealed class NextdabCheckinService(KiteDb db, ServerContext server, Licen
             ["report"] = await ReportAsync(ct),
             ["acks"] = new JsonArray(acks.Select(a => (JsonNode)new JsonObject { ["id"] = a.Id, ["type"] = a.Type, ["ok"] = a.Ok, ["msg"] = a.Msg ?? "" }).ToArray()),
         };
+        // 0.13.1: restored on this PC from a backup. Nextdab switches the installation to a new device key, which only this PC
+        // has; the old PC still sends the old one and is refused from then on (Nextdab Admin 5.60).
+        var (newKey, movedFrom) = await relocation.NextdabMoveAsync(ct);
+        if (newKey is not null)
+        {
+            body["new_key"] = newKey;
+            body["moved_from"] = movedFrom;
+        }
         var http = httpFactory.CreateClient("nextdab");
         using var res = await http.PostAsync(opts.Licensing.ControlUrl.TrimEnd('/') + "/v1/kme/checkin",
             new StringContent(body.ToJsonString(), System.Text.Encoding.UTF8, "application/json"), ct);
         if (res.StatusCode == HttpStatusCode.Forbidden)
         {
-            await RecordAsync(false, "Nextdab has another installation registered with this Machine ID (copied PC or reinstall). Ask Nextdab to reset the device key.", TimeSpan.FromMinutes(30), ct);
+            JsonObject? refusal = null;
+            try { refusal = JsonNode.Parse(await res.Content.ReadAsStringAsync(ct)) as JsonObject; } catch (System.Text.Json.JsonException) { }
+            if (refusal?["moved"] is JsonObject moved && newKey is null)
+            {
+                // KITE was restored on another PC, which Nextdab now knows this installation by: this PC stops.
+                var at = moved["at"]?.GetValue<string>();
+                var note = refusal["error"]?.GetValue<string>() ?? "This KITE was moved to another PC.";
+                await RecordAsync(false, note, TimeSpan.FromHours(6), ct);
+                await relocation.RetireAsync("nextdab", at is null ? note : $"{note} (moved {at})", ct);
+                return TimeSpan.FromHours(6);
+            }
+            await RecordAsync(false, refusal?["error"]?.GetValue<string>() is { Length: > 0 } why
+                ? why + " Ask Nextdab to reset the device key if this PC should be the one."
+                : "Nextdab has another installation registered with this Machine ID (copied PC or reinstall). Ask Nextdab to reset the device key.", TimeSpan.FromMinutes(30), ct);
             return TimeSpan.FromMinutes(30);
         }
         res.EnsureSuccessStatusCode();
         var answer = JsonNode.Parse(await res.Content.ReadAsStringAsync(ct)) as JsonObject ?? throw new InvalidOperationException("Nextdab answered with no data.");
+        if (newKey is not null && answer["key_changed"] is JsonValue kc && kc.TryGetValue<bool>(out var changed) && changed)
+            await relocation.NextdabConfirmedAsync(ct);
         await licence.MarkAckedAsync(acks.Select(a => a.Id), ct);
         var next = answer["next"] is JsonValue nv && nv.TryGetValue<int>(out var n) ? Math.Clamp(n, 60, 7 * 24 * 3600) : 6 * 3600;
         var handled = 0;

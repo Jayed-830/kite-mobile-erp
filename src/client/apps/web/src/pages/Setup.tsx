@@ -5,6 +5,7 @@ import { useI18n, dictionaries } from '@kite/i18n';
 import { Alert, Button, Checkbox, SelectField, Steps, Switch, TextField } from '@kite/ui';
 import { ErrorBox, useApi } from '../core';
 import { AuthFrame } from './Login';
+import { RestoreBackup } from './Move';
 
 // Mirrors the server's module catalogue for the setup screen (the server re-validates).
 const SETUP_MODULES: Pick<Module, 'code' | 'nameEn' | 'nameAr' | 'dependsOn'>[] = [
@@ -27,7 +28,7 @@ export function SetupPage() {
   const api = useApi();
   const navigate = useNavigate();
   const { t, pick, lang } = useI18n();
-  const [mode, setMode] = useState<'choose' | 'new' | 'join'>('choose');
+  const [mode, setMode] = useState<'choose' | 'new' | 'join' | 'restore'>('choose');
   const [step, setStep] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -108,11 +109,15 @@ export function SetupPage() {
               <strong>{t('setup.joinBranch')}</strong><p className="muted" style={{ marginBlockEnd: 0 }}>{t('setup.joinBranchHelp')}</p>
             </button>
           </div>
+          <button type="button" className="card" style={{ textAlign: 'start', cursor: 'pointer' }} onClick={() => setMode('restore')}>
+            <strong>{t('move.choose')}</strong><p className="muted" style={{ marginBlockEnd: 0 }}>{t('move.chooseHelp')}</p>
+          </button>
         </div>
       </AuthFrame>
     );
   }
   if (mode === 'join') return <JoinBranch onBack={() => setMode('choose')} />;
+  if (mode === 'restore') return <RestoreBackup onBack={() => setMode('choose')} />;
 
   return (
     <AuthFrame title={t('setup.title')} wide>

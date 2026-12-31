@@ -3,7 +3,7 @@
 // NOT the source of truth: the real server enforces everything again.
 import { createMockPos } from './mockPos';
 import { createMockReports } from './mockReports';
-import { ApiError, type Account, type AuditRow, type BackupRun, type Branch, type BranchAdmin, type Business, type KiteApi, type LicenceDetails, type LicenceState, type Me, type Module, type NextdabMessage, type Permission, type RegistrationTokenRow, type Role, type ServerInfo, type TaxCode, type Terminal, type Tokens, type User } from '@kite/api';
+import { ApiError, type Account, type AuditRow, type BackupRun, type Branch, type BranchAdmin, type Business, type KiteApi, type LicenceDetails, type LicenceState, type Me, type Module, type NextdabMessage, type Permission, type RegistrationTokenRow, type Role, type ServerInfo, type TaxCode, type Terminal, type Tokens, type User, type MovedAway, type Relocation } from '@kite/api';
 
 const PERMISSIONS: Permission[] = [
   ['SETUP.BUSINESS.EDIT', 'core', 'Edit business profile and tax registration', 'تعديل بيانات المنشأة والتسجيل الضريبي'],
@@ -135,10 +135,15 @@ const MODULES: Module[] = [
 const problem = (status: number, code: string, title: string) => new ApiError({ status, code, title });
 const id = () => crypto.randomUUID();
 
-export interface MockOptions { configured: boolean; licence?: LicenceState; licenceModules?: string[]; backupsConfigured?: boolean; messages?: NextdabMessage[] }
+export interface MockOptions {
+  configured: boolean; licence?: LicenceState; licenceModules?: string[]; backupsConfigured?: boolean; messages?: NextdabMessage[];
+  /** 0.13.1: KITE moved from this PC to another one; this server was restored here (a branch server that has not reached head office yet). */
+  moved?: MovedAway; restored?: 'combined' | 'branch'; moveUnfinished?: boolean;
+}
 
 export function createMockApi(opts: MockOptions): KiteApi {
   let configured = opts.configured;
+  let moveUnfinished = opts.moveUnfinished ?? false;
   const branch: Branch = { id: id(), code: 'B01', nameEn: 'Muscat - Ruwi', nameAr: 'مسقط - روي', isHeadOffice: true, status: 'active' };
   const branches: Branch[] = [branch, { id: id(), code: 'B02', nameEn: 'Sohar', nameAr: 'صحار', isHeadOffice: false, status: 'active' }, { id: id(), code: 'B03', nameEn: 'Nizwa', nameAr: 'نزوى', isHeadOffice: false, status: 'active' }];
   let business: Business = {
@@ -258,7 +263,47 @@ export function createMockApi(opts: MockOptions): KiteApi {
   const api: KiteApi = {
     ...pos,
     ...rpt.api,
-    async setupStatus() { return delay({ configured, role: configured ? 'combined' : null }); },
+    async setupStatus() { return delay({ configured, role: configured ? 'combined' : null, moved: opts.moved ?? null, restoring: false }); },
+    // ---- 0.13.1: moving to a new PC ----
+    async restoreBackup(file, setupCode, recoveryKey) {
+      if (configured) throw problem(409, 'SET-001', 'This server is already set up.');
+      if (setupCode !== 'ABCD2345') throw problem(403, 'SET-002', 'The setup code is not correct. It is shown on the server screen and in its data folder.');
+      const key = recoveryKey.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+      if (key.length !== 52) throw problem(400, 'BAK-005', 'A recovery key has 52 letters and digits.');
+      if (key.startsWith('AAAA')) throw problem(400, 'BAK-005', 'This recovery key does not open this backup. Use the recovery key printed for the installation that made it.');
+      if (file.size === 0) throw problem(400, 'BAK-004', 'Choose the backup file (.kbak) to restore.');
+      configured = true;
+      return delay({
+        role: 'combined', businessName: business.legalNameEn, serverName: 'HQ server', branchCode: null, backupMadeAt: iso(Date.now() - 3 * 3600e3), fromMachine: 'SHOP-PC-OLD',
+        fromVersion: '0.13.1', keysRestored: 5, licenceState: 'active', licensedUntil: licence.terms?.validUntil ?? null, oldPc: 'nextdab', headOfficeReached: null,
+        eventsRecovered: null, notes: ['after_backup', 'point_tills'],
+      });
+    },
+    async relocationStatus() { return delay({ moved: opts.moved ?? null, restoring: false, unfinished: moveUnfinished }); },
+    async relocation() {
+      need('SETTINGS.VIEW');
+      const branch = opts.restored === 'branch';
+      const r: Relocation = {
+        role: branch ? 'branch' : 'combined', restoredAt: opts.restored ? iso(Date.now() - 600e3) : null, backupMadeAt: opts.restored ? iso(Date.now() - 4 * 3600e3) : null,
+        fromMachine: opts.restored ? 'SHOP-PC-OLD' : null, fromVersion: opts.restored ? '0.13.1' : null, machine: 'SHOP-PC-NEW',
+        nextdab: opts.restored && !branch ? { waiting: false, confirmedAt: iso(Date.now() - 500e3) } : null,
+        branch: branch ? { unfinished: moveUnfinished, rekeyedAt: moveUnfinished ? null : iso(Date.now() - 60e3), recoveredEvents: moveUnfinished ? null : 3, recoveredAt: null,
+          error: moveUnfinished ? 'Head office did not answer at https://192.168.10.5:5443: the network is down.' : null } : null,
+        numberingJump: opts.restored && !branch ? { after: 1200, next: 1_000_001_200 } : null,
+      };
+      return delay(r);
+    },
+    async finishMove() {
+      need('SERVERS.MANAGE');
+      moveUnfinished = false;
+      return delay({ finished: true, retired: false, error: null, recoveredEvents: 3 });
+    },
+    async changeHeadOfficeAddress(mainUrl) {
+      need('SERVERS.MANAGE');
+      if (!mainUrl.startsWith('https://')) throw problem(400, 'VAL-001', 'Enter the head office address, for example https://192.168.1.10:5443');
+      if (mainUrl.includes('other')) throw problem(409, 'SRV-007', 'That address is not this business’s head office (its certificate authority or main server is different).');
+      return delay({ mainUrl: mainUrl.replace(/\/+$/, '') });
+    },
     async setup(req) {
       if (configured) throw problem(409, 'SET-001', 'This server is already set up.');
       if (req.setupCode !== 'ABCD2345') throw problem(403, 'SET-002', 'The setup code is not correct. It is shown on the server screen and in its data folder.');
@@ -396,8 +441,9 @@ export function createMockApi(opts: MockOptions): KiteApi {
     async servers() {
       need('SETTINGS.VIEW');
       return delay({
-        self: { serverId: servers[0]!.id, role: 'main', installationId: '1A2B-3C4D-5E6F-7A8B', version: '0.3.0', ca: { fingerprintCode: '4821-0937-5520-1764-3086', hosts: ['192.168.10.5', 'ho-server'] } },
-        link: null, servers: servers.map((x) => ({ ...x })), tokens: regTokens.map((x) => ({ ...x })),
+        self: { serverId: servers[0]!.id, role: opts.restored === 'branch' ? 'branch' : 'main', installationId: '1A2B-3C4D-5E6F-7A8B', version: '0.3.0',
+          ca: opts.restored === 'branch' ? null : { fingerprintCode: '4821-0937-5520-1764-3086', hosts: ['192.168.10.5', 'ho-server'] } },
+        link: opts.restored === 'branch' ? { mainUrl: 'https://192.168.10.5:5443', lastOkAt: null, lastError: moveUnfinished ? 'Head office did not answer.' : null, revoked: false } : null, servers: servers.map((x) => ({ ...x })), tokens: regTokens.map((x) => ({ ...x })),
         branches: branches.map((b) => ({ ...b, status: b.status as 'active' | 'inactive', addressEn: null, addressAr: null, phone: null, ...branchExtra.get(b.id), version: branchVersions.get(b.id) ?? 1 })), syncPort: 5443,
       });
     },

@@ -86,6 +86,19 @@ public static class ProtectedKeyFile
         throw new CryptographicException($"Key file {path} is not a KITE key file.");
     }
 
+    /// <summary>The purpose written in a key file's header, or null when the file is not a KITEKEY1 file.</summary>
+    public static string? PurposeOf(string path)
+    {
+        if (!File.Exists(path)) return null;
+        Span<byte> head = stackalloc byte[200];
+        int n;
+        using (var fs = File.OpenRead(path)) n = fs.Read(head);
+        var nl = head[..n].IndexOf((byte)'\n');
+        if (nl <= 0) return null;
+        var parts = Encoding.ASCII.GetString(head[..nl]).Split('|');
+        return parts.Length == 3 && parts[0] == Magic && parts[2].Length > 0 ? parts[2] : null;
+    }
+
     public static byte[] Save(string path, IKeyProtector protector, string purpose, byte[] key)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);

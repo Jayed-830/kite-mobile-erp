@@ -64,6 +64,10 @@ public static class ErrorCodes
     public const string FingerprintMismatch = "SRV-007";
     public const string AuthorityNotReady = "SRV-008";
     public const string ServerRevoked = "SRV-009";
+    // 0.13.1: moving KITE to a new PC by restoring a backup
+    public const string ServerMoved = "SRV-010";          // this PC was replaced by another one (restored from its backup)
+    public const string MoveUnfinished = "SRV-011";       // a restored branch server must reach head office once before it works
+    public const string BranchServerMoved = "SRV-012";    // head office to a branch server's old PC: it moved to another PC
 
     // Phase 3: licence (blueprint 24.5)
     public const string NoLicence = "LIC-001";
@@ -82,6 +86,10 @@ public static class ErrorCodes
     public const string BackupNotConfigured = "BAK-001";
     public const string BackupBusy = "BAK-002";
     public const string BackupFailed = "BAK-003";
+    public const string RestoreRefused = "BAK-004";       // this backup cannot be restored here (kind, format, version, already set up)
+    public const string RecoveryKeyWrong = "BAK-005";     // the recovery key does not open this backup
+    public const string RestoreFailed = "BAK-006";        // the restore stopped; this PC was put back as it was
+    public const string Restoring = "BAK-007";            // a restore is running on this PC
 
     // Phase 4: catalog, inventory and POS (blueprint 10, 16.3)
     public const string NoPrice = "CAT-001";

@@ -3,6 +3,8 @@ import { Navigate, Link, useLocation } from 'react-router-dom';
 import { useI18n } from '@kite/i18n';
 import { Alert, Button, Card, TextField } from '@kite/ui';
 import { ErrorBox, useApi, useAuth } from '../core';
+import { MovedPage } from './Move';
+import type { MovedAway } from '@kite/api';
 
 export function AuthFrame({ title, children, wide }: { title: string; children: React.ReactNode; wide?: boolean }) {
   const { t, lang, setLang } = useI18n();
@@ -30,6 +32,7 @@ export function LoginPage() {
   const { t } = useI18n();
   const location = useLocation();
   const [configured, setConfigured] = useState<boolean | null>(null);
+  const [moved, setMoved] = useState<MovedAway | null>(null);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
@@ -40,7 +43,7 @@ export function LoginPage() {
   const justJoined = (location.state as { joined?: boolean } | null)?.joined;
 
   useEffect(() => {
-    api.setupStatus().then((s) => setConfigured(s.configured)).catch(() => setConfigured(true));
+    api.setupStatus().then((s) => { setConfigured(s.configured); setMoved(s.moved ?? null); }).catch(() => setConfigured(true));
   }, [api]);
 
   if (stage === 'signedIn') return <Navigate to="/app" replace />;
@@ -51,6 +54,8 @@ export function LoginPage() {
     setError(null);
     try { await fn(); } catch (err) { setError(err); } finally { setBusy(false); }
   };
+
+  if (moved) return <MovedPage moved={moved} />;
 
   if (configured === false) {
     return (

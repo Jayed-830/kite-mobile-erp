@@ -8,6 +8,7 @@ import { creditEn } from './en.credit';
 import { purchEn } from './en.purch';
 import { syncEn } from './en.sync';
 import { rptEn } from './en.rpt';
+import { moveEn } from './en.move';
 // English strings. Arabic (ar.ts) must have exactly the same keys; a test enforces it.
 export const en = {
   ...posEn,
@@ -20,6 +21,7 @@ export const en = {
   ...purchEn,
   ...syncEn,
   ...rptEn,
+  ...moveEn,
   app: {
     name: 'KITE MOBILE ERP',
     by: 'by Nextdab',
@@ -502,6 +504,9 @@ export const en = {
       'SRV-007': 'The head office certificate changed. Start again and compare the code.',
       'SRV-008': 'The business certificate authority is not ready yet.',
       'SRV-009': 'This server was revoked by head office.',
+      'SRV-010': 'This KITE was moved to another PC (a backup of it was restored there). This PC no longer works: use the new PC.',
+      'SRV-011': 'This branch server was restored from a backup and must reach head office once before it works (Servers > Finish the move).',
+      'SRV-012': 'This branch server was moved to another PC. This PC no longer works for the branch.',
       'LIC-001': 'This installation has no licence yet.',
       'LIC-002': 'The licence has ended. New transactions are stopped.',
       'LIC-003': 'KITE is switched off by Nextdab. Please contact Nextdab.',
@@ -569,6 +574,10 @@ export const en = {
       'BAK-001': 'Backups are not configured on this server.',
       'BAK-002': 'A backup is already running.',
       'BAK-003': 'The backup could not be completed.',
+      'BAK-004': 'This backup cannot be restored here.',
+      'BAK-005': 'This recovery key does not open this backup. Use the recovery key printed for the installation that made it.',
+      'BAK-006': 'The restore stopped. This PC was put back as it was (a new, empty KITE); nothing changed on the old PC.',
+      'BAK-007': 'A backup is being restored on this PC. Wait until it has finished.',
       'REP-001': 'A repair job cannot move to that status from where it is now. Reload the job to see where it stands.',
       'REP-002': 'The repair job is not at the right step for this. Reload it to see where it stands.',
       'REP-003': 'That is more than the deposits this job holds.',

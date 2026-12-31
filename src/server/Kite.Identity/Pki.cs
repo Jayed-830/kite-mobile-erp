@@ -63,6 +63,27 @@ public static class BusinessCa
         return (req.CreateSigningRequestPem(), key.ExportPkcs8PrivateKey());
     }
 
+    /// <summary>Branch side: a certificate request for a key this server already made (asking again after a lost answer).</summary>
+    public static string CreateBranchRequest(string serverName, byte[] pkcs8PrivateKey)
+    {
+        using var key = ECDsa.Create();
+        key.ImportPkcs8PrivateKey(pkcs8PrivateKey, out _);
+        var subject = new X500DistinguishedNameBuilder();
+        subject.AddCommonName(Clip(serverName, 60));
+        return new CertificateRequest(subject.Build(), key, HashAlgorithmName.SHA256).CreateSigningRequestPem();
+    }
+
+    /// <summary>True when a certificate certifies the key of a (valid, self-signed) certificate request.</summary>
+    public static bool SameKey(X509Certificate2 cert, string csrPem)
+    {
+        try
+        {
+            var req = CertificateRequest.LoadSigningRequestPem(csrPem, HashAlgorithmName.SHA256);
+            return req.PublicKey.EncodedKeyValue.RawData.AsSpan().SequenceEqual(cert.PublicKey.EncodedKeyValue.RawData);
+        }
+        catch (CryptographicException) { return false; }
+    }
+
     /// <summary>
     /// Head office side: checks the request's own signature (proof the branch holds the key), then issues a
     /// certificate with OUR subject and extensions - nothing from the request except its public key is used.

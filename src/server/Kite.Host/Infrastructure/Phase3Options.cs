@@ -56,6 +56,69 @@ public sealed class KeyStore(string dataDir, IKeyProtector protector)
     public byte[] LoadOrCreate(string name, string purpose, int size = 32) => ProtectedKeyFile.LoadOrCreate(PathOf(name), protector, purpose, size);
     public byte[]? TryLoad(string name, string purpose) => ProtectedKeyFile.TryLoad(PathOf(name), protector, purpose);
     public void Save(string name, string purpose, byte[] key) => ProtectedKeyFile.Save(PathOf(name), protector, purpose, key);
+
+    /// <summary>The server's key files and what each is for (0.13.1: a backup carries them, so a restore on another PC has them).</summary>
+    public static readonly IReadOnlyDictionary<string, string> KnownFiles = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["secrets.key"] = "secrets",                // two-step secrets, WhatsApp and tunnel tokens, civil IDs, repair passcodes
+        ["backup.key"] = "backup",                  // the backups themselves (the printed recovery key)
+        ["business-ca.key"] = "business-ca",        // head office: the business certificate authority
+        ["sync-tls.key"] = "sync-tls",              // head office: the sync port's TLS certificate
+        ["branch-client.key"] = "branch-client",    // branch server: its certificate for head office
+    };
+
+    /// <summary>A key file name a backup may hold: a plain name in the data folder, nothing else.</summary>
+    public static bool IsKeyFileName(string name) => System.Text.RegularExpressions.Regex.IsMatch(name, "^[a-z0-9][a-z0-9-]{0,40}\\.key$");
+
+    /// <summary>Every key in the data folder, opened (for a backup, which encrypts them with the backup key).</summary>
+    public IReadOnlyList<(string File, string Purpose, byte[] Key)> ExportAll()
+    {
+        var list = new List<(string, string, byte[])>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (file, purpose) in KnownFiles)
+            if (TryLoad(file, purpose) is { } key) { list.Add((file, purpose, key)); seen.Add(file); }
+        if (Directory.Exists(dataDir))
+            foreach (var path in Directory.GetFiles(dataDir, "*.key").Order(StringComparer.Ordinal))
+            {
+                var name = Path.GetFileName(path);
+                if (seen.Contains(name) || !IsKeyFileName(name) || ProtectedKeyFile.PurposeOf(path) is not { } purpose) continue;
+                if (TryLoad(name, purpose) is { } key) list.Add((name, purpose, key));
+            }
+        return list;
+    }
+
+    /// <summary>
+    /// Writes keys from a backup into the data folder, protected for this PC. The files they replace are kept beside them as
+    /// "*.before-restore" until <see cref="DropReplaced"/> (or put back by <see cref="PutBackReplaced"/> when the restore fails).
+    /// </summary>
+    public IReadOnlyList<string> ImportAll(IEnumerable<(string File, string Purpose, byte[] Key)> keys)
+    {
+        var added = new List<string>();
+        foreach (var (file, purpose, key) in keys)
+        {
+            if (!IsKeyFileName(file)) throw new System.Security.Cryptography.CryptographicException($"The backup holds a key with an unexpected name ({file}).");
+            var path = PathOf(file);
+            if (File.Exists(path)) { if (!File.Exists(path + ".before-restore")) File.Copy(path, path + ".before-restore"); }
+            else added.Add(file);
+            Save(file, purpose, key);
+        }
+        return added;
+    }
+
+    /// <summary>Undoes <see cref="ImportAll"/>: the replaced files come back and the added ones go.</summary>
+    public void PutBackReplaced(IEnumerable<string> added)
+    {
+        foreach (var file in added) if (IsKeyFileName(file) && File.Exists(PathOf(file))) File.Delete(PathOf(file));
+        if (!Directory.Exists(dataDir)) return;
+        foreach (var saved in Directory.GetFiles(dataDir, "*.key.before-restore"))
+            File.Move(saved, saved[..^".before-restore".Length], overwrite: true);
+    }
+
+    public void DropReplaced()
+    {
+        if (!Directory.Exists(dataDir)) return;
+        foreach (var saved in Directory.GetFiles(dataDir, "*.key.before-restore")) File.Delete(saved);
+    }
 }
 
 /// <summary>

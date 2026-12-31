@@ -13,7 +13,7 @@
 //   POST /stub/command {mid, type, data}   queue a signed command for the next check-in
 //   GET  /stub/state                       -> {checkins, lastReport, acks, queued}
 //   POST /stub/stop                        the stub exits (Nextdab offline)
-// KITE's check-in:  POST /v1/kme/checkin {product, mid, key, report, acks} -> {ok, next, server_time, commands}
+// KITE's check-in:  POST /v1/kme/checkin {product, mid, key, new_key?, report, acks} -> {ok, next, server_time, commands, key_changed?}
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -54,7 +54,7 @@ const pub = pubOf(seed).toString('hex');
 if (process.env.STUB_KEY_FILE) fs.writeFileSync(process.env.STUB_KEY_FILE, pub);
 console.log(`stub: test public key ${pub}`);
 
-const state = { checkins: 0, lastReport: null, acks: [], queued: [], keys: {} };
+const state = { checkins: 0, lastReport: null, acks: [], queued: [], keys: {}, moves: {} };
 
 function makeLicence(o) {
   const mods = [...new Set([...ALWAYS, ...(o.modules ?? MODULE_KEYS)])];
@@ -81,12 +81,20 @@ http.createServer(async (req, res) => {
     if (req.method === 'POST' && req.url === '/v1/kme/checkin') {
       const b = await body(req);
       if (b.product !== PRODUCT) return send(res, 400, { error: 'product' });
-      if (state.keys[b.mid] && state.keys[b.mid] !== b.key) return send(res, 403, { error: 'another installation uses this ID' });
-      state.keys[b.mid] = b.key;
+      // As Nextdab Admin 5.61 (part 25): new_key moves the installation to a new PC; the old key is then refused as "moved".
+      const nk = typeof b.new_key === 'string' && b.new_key.length >= 20 ? b.new_key : null;
+      state.moves[b.mid] ||= [];
+      let changed = false;
+      if (state.keys[b.mid] && state.keys[b.mid] !== b.key) {
+        if (nk && state.keys[b.mid] === nk) changed = true;
+        else if (state.moves[b.mid].some((m) => m.old === b.key)) return send(res, 403, { error: 'This KITE was moved to another PC.', moved: { at: state.moves[b.mid].find((m) => m.old === b.key).at } });
+        else return send(res, 403, { error: 'another installation uses this ID' });
+      } else if (!state.keys[b.mid]) { state.keys[b.mid] = nk ?? b.key; changed = !!nk; }
+      else if (nk) { state.moves[b.mid].push({ old: b.key, at: iso(Date.now()) }); state.keys[b.mid] = nk; changed = true; }
       state.checkins += 1;
       state.lastReport = b.report;
       for (const a of b.acks ?? []) { state.acks.push(a); state.queued = state.queued.filter((c) => c.id !== a.id); }
-      return send(res, 200, { ok: true, next: 30, server_time: iso(Date.now()), commands: state.queued.filter((c) => c.mid === b.mid) });
+      return send(res, 200, { ok: true, next: 30, server_time: iso(Date.now()), commands: state.queued.filter((c) => c.mid === b.mid), ...(changed ? { key_changed: true } : {}) });
     }
     if (req.method === 'POST' && req.url === '/stub/licence') return send(res, 200, makeLicence(await body(req)));
     if (req.method === 'POST' && req.url === '/stub/command') { const b = await body(req); const c = makeCmd(b.mid, b.type, b.data); state.queued.push(c); return send(res, 200, c); }

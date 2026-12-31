@@ -396,17 +396,19 @@ public static class Phase4Seed
 public static class Phase4Startup
 {
     /// <summary>Businesses set up before Phase 4 get the default posting rules, POS policy, price list and customer series.</summary>
-    public static async Task RunAsync(WebApplication app)
+    public static Task RunAsync(WebApplication app) => RunAsync(app.Services, app.Logger);
+
+    public static async Task RunAsync(IServiceProvider services, ILogger logger)
     {
-        var server = app.Services.GetRequiredService<ServerContext>();
-        if (!server.IsConfigured) return;
+        var server = services.GetRequiredService<ServerContext>();
+        if (!server.IsConfigured || server.IsRetired) return;
         // A branch server keeps head office's data as head office has it (Phase 12): its defaults arrive by sync, with head office's ids.
         if (server.Role == "branch") return;
         try
         {
-            await app.Services.GetRequiredService<KiteDb>().InTransactionAsync(AccessScope.System, ActorContext.System,
+            await services.GetRequiredService<KiteDb>().InTransactionAsync(AccessScope.System, ActorContext.System,
                 t => Phase4Seed.EnsureAsync(t, server.BusinessId!.Value));
         }
-        catch (Exception e) { app.Logger.LogError(e, "Could not prepare the Phase 4 defaults (posting rules, POS policy, price list)."); }
+        catch (Exception e) { logger.LogError(e, "Could not prepare the Phase 4 defaults (posting rules, POS policy, price list)."); }
     }
 }
